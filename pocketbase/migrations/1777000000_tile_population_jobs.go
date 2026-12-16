@@ -122,8 +122,13 @@ func init() {
 			"options": {}
 		}`
 
+		raw, err := normalizeLegacyCollectionJSON([]byte(jsonData))
+		if err != nil {
+			return err
+		}
+
 		collection := &core.Collection{}
-		if err := json.Unmarshal([]byte(jsonData), &collection); err != nil {
+		if err := json.Unmarshal(raw, &collection); err != nil {
 			return err
 		}
 
@@ -137,7 +142,7 @@ func init() {
 		}
 
 		if tiles.Fields.GetByName("landcoverStatus") == nil {
-			if err := tiles.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&tiles.Fields, []byte(`{
 				"system": false,
 				"id": "tilelcstat",
 				"name": "landcoverStatus",
@@ -157,7 +162,7 @@ func init() {
 		}
 
 		if tiles.Fields.GetByName("oceanDataStatus") == nil {
-			if err := tiles.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&tiles.Fields, []byte(`{
 				"system": false,
 				"id": "tileocstat",
 				"name": "oceanDataStatus",

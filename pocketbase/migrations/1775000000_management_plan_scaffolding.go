@@ -15,7 +15,7 @@ func init() {
 		}
 
 		if plans.Fields.GetByName("area") == nil {
-			if err := plans.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&plans.Fields, []byte(`{
 				"hidden": false,
 				"id": "jsonarea01",
 				"maxSize": 2000000,
@@ -30,7 +30,7 @@ func init() {
 		}
 
 		if plans.Fields.GetByName("areaSummary") == nil {
-			if err := plans.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&plans.Fields, []byte(`{
 				"hidden": false,
 				"id": "jsonareas1",
 				"maxSize": 2000000,

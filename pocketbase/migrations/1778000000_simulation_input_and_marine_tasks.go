@@ -27,7 +27,7 @@ func init() {
 		}
 
 		if simulations.Fields.GetByName("inputJson") == nil {
-			if err := simulations.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&simulations.Fields, []byte(`{
 				"hidden": false,
 				"id": "inputjson1",
 				"maxSize": 2000000,
@@ -42,7 +42,7 @@ func init() {
 		}
 
 		if simulations.Fields.GetByName("status") == nil {
-			if err := simulations.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&simulations.Fields, []byte(`{
 				"hidden": false,
 				"id": "simstatus1",
 				"maxSelect": 1,

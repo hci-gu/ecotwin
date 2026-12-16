@@ -27,8 +27,9 @@ What the route does:
 - Loads the `simulations` record and its linked management plan and tile.
 - Normalizes enabled management-plan activities into `simulations.inputJson`.
 - Reads `landcovers.color_100` as the texture raster.
-- Reads `oceanData.depth` as the depth raster.
-- Generates `noise_impact.png` from enabled wind farm and sea lane activity polygons.
+- Reads `oceanData.depth` as an optional depth raster when available.
+- Generates `noise_impact.png` from enabled construction, wind farm, and sea lane activity polygons.
+- Generates `trawl_map.png` from enabled trawl area polygons.
 - Fetches model metadata from inference `GET /v1/models`.
 - Builds a model-ready `POST /v1/runs` request.
 - Stores the returned run id in `simulations.simulationId`.

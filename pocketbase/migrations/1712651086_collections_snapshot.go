@@ -488,7 +488,12 @@ func init() {
 			}
 		]`
 
-		return app.ImportCollectionsByMarshaledJSON([]byte(jsonData), true)
+		raw, err := normalizeLegacyCollectionsJSON([]byte(jsonData))
+		if err != nil {
+			return err
+		}
+
+		return app.ImportCollectionsByMarshaledJSON(raw, true)
 	}, func(app core.App) error {
 		return nil
 	})

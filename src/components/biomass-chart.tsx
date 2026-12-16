@@ -10,12 +10,18 @@ import type {
   SimulationBiomassSummary,
   SimulationResultBase64,
 } from "@/state/ecotwin-types"
-import { simulationStepAtom } from "@/state/simulation-ui-state"
+import {
+  simulationStepAtom,
+  type BiomassTrendAreaSelection,
+} from "@/state/simulation-ui-state"
 
 type BiomassChartProps = {
   result: SimulationResultBase64
   height?: number
   selectedSpecies?: string[] | null
+  areaSelection?: BiomassTrendAreaSelection | null
+  startDate?: string | null
+  tickDurationDays?: number | null
 }
 
 function decodeBase64ToArrayBuffer(b64: string) {
@@ -168,7 +174,8 @@ function computeSummaryChart(
 
 function computeTensorChart(
   result: SimulationResultBase64,
-  selectedSpecies: string[] | null | undefined
+  selectedSpecies: string[] | null | undefined,
+  areaSelection?: BiomassTrendAreaSelection | null
 ): ComputedChart | null {
   const shape = result.shape
   if (!Array.isArray(shape) || shape.length !== 4) return null
@@ -195,6 +202,20 @@ function computeTensorChart(
           .map((name) => speciesIndexOf(speciesLabels, name))
           .filter((index) => index >= 0)
   const selectedIndexSet = new Set(selectedIndices)
+  const areaEnabled = Boolean(areaSelection?.enabled)
+  const left = areaEnabled ? Math.max(0, Math.min(1, areaSelection?.left ?? 0)) : 0
+  const top = areaEnabled ? Math.max(0, Math.min(1, areaSelection?.top ?? 0)) : 0
+  const right = areaEnabled
+    ? Math.max(left, Math.min(1, left + (areaSelection?.width ?? 1)))
+    : 1
+  const bottom = areaEnabled
+    ? Math.max(top, Math.min(1, top + (areaSelection?.height ?? 1)))
+    : 1
+  const colStart = Math.max(0, Math.min(w - 1, Math.floor(left * w)))
+  const colEnd = Math.max(colStart + 1, Math.min(w, Math.ceil(right * w)))
+  const rowStart = Math.max(0, Math.min(h - 1, Math.floor(top * h)))
+  const rowEnd = Math.max(rowStart + 1, Math.min(h, Math.ceil(bottom * h)))
+  const selectedCellCount = (colEnd - colStart) * (rowEnd - rowStart)
 
   const totals = new Float64Array(n)
   const perSpecies =
@@ -205,11 +226,16 @@ function computeTensorChart(
   let idx = 0
   for (let t = 0; t < n; t++) {
     let total = 0
-    for (let cell = 0; cell < h * w; cell++) {
-      for (let sp = 0; sp < s; sp++) {
-        const v = data[idx++]
-        if (selectedIndexSet.has(sp)) total += v
-        if (perSpecies) perSpecies[sp][t] += v
+    for (let row = 0; row < h; row++) {
+      const rowSelected = row >= rowStart && row < rowEnd
+      for (let col = 0; col < w; col++) {
+        const cellSelected = rowSelected && col >= colStart && col < colEnd
+        for (let sp = 0; sp < s; sp++) {
+          const v = data[idx++]
+          if (!cellSelected) continue
+          if (selectedIndexSet.has(sp)) total += v
+          if (perSpecies) perSpecies[sp][t] += v
+        }
       }
     }
     totals[t] = total
@@ -251,7 +277,9 @@ function computeTensorChart(
     series,
     yMin,
     yMax,
-    subtitle: t("chart.sumOverGrid"),
+    subtitle: areaEnabled
+      ? t("chart.sumOverSelectedArea", { cells: selectedCellCount })
+      : t("chart.sumOverGrid"),
     valueFormat: "absolute",
   }
 }
@@ -303,16 +331,22 @@ export function BiomassChart({
   result,
   height = 220,
   selectedSpecies,
+  areaSelection,
+  startDate,
+  tickDurationDays,
 }: BiomassChartProps) {
   const [showUncertainty, setShowUncertainty] = useState(true)
   const [hoverFrame, setHoverFrame] = useState<number | null>(null)
   const playbackFrame = useAtomValue(simulationStepAtom)
   const computed = useMemo(() => {
+    if (areaSelection?.enabled) {
+      return computeTensorChart(result, selectedSpecies, areaSelection)
+    }
     return (
       computeSummaryChart(result.biomass_summary, selectedSpecies) ??
       computeTensorChart(result, selectedSpecies)
     )
-  }, [result, selectedSpecies])
+  }, [areaSelection, result, selectedSpecies])
 
   if (!computed) {
     return (
@@ -363,15 +397,18 @@ export function BiomassChart({
     const t = i / xTicks
     return xMin + xSpan * t
   })
+  const chartStartDate = startDate ?? result.start_date
+  const chartTickDurationDays = tickDurationDays ?? result.tick_duration_days
   const xTickLabel = (value: number) =>
     formatSimulationDateForStep(
       value,
-      result.start_date,
-      result.tick_duration_days
+      chartStartDate,
+      chartTickDurationDays
     ) ?? String(Math.round(value))
   const subtitle =
     computed.mode === "tensor" &&
-    formatSimulationDateForStep(xMin, result.start_date, result.tick_duration_days)
+    computed.subtitle === t("chart.sumOverGrid") &&
+    formatSimulationDateForStep(xMin, chartStartDate, chartTickDurationDays)
       ? t("chart.sumOverGridDate")
       : computed.subtitle
 
@@ -392,7 +429,7 @@ export function BiomassChart({
   const activeStep = computed.steps[activeFrame] ?? xMin
   const activeX = xFor(activeStep)
   const activeDateLabel =
-    formatSimulationDateForStep(activeStep, result.start_date, result.tick_duration_days) ??
+    formatSimulationDateForStep(activeStep, chartStartDate, chartTickDurationDays) ??
     String(Math.round(activeStep))
   const tooltipX = activeX > width - 160 ? activeX - 154 : activeX + 8
   const tooltipY = padT + 8

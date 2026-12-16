@@ -27,8 +27,8 @@ export function simulationDateForStep(
   const start = parseSimulationDate(startDate)
   if (!start || !Number.isFinite(step)) return null
 
-  const offsetDays = Math.round(step * normalizedTickDurationDays(tickDurationDays))
-  return new Date(start.getTime() + offsetDays * DAY_MS)
+  const offsetMs = step * normalizedTickDurationDays(tickDurationDays) * DAY_MS
+  return new Date(start.getTime() + offsetMs)
 }
 
 export function formatSimulationDateForStep(

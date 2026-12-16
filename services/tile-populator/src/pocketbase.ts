@@ -18,6 +18,7 @@ export const TILE_STATUS_FAILED = "failed"
 export const TILE_STATUS_SKIPPED = "skipped"
 
 export type TileRecord = RecordModel & {
+  type?: "standard" | "custom"
   x: number
   y: number
   zoom: number

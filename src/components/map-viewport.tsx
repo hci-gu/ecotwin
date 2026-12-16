@@ -20,8 +20,9 @@ import {
   MapboxTileOverlays,
   TILE_DOTS_LAYER_ID,
   TILE_HIT_AREA_LAYER_ID,
-  tileCenterLngLat,
-  tileCornerLngLat,
+  tileBounds,
+  tileCenter,
+  tilePolygon,
   type BiomassBounds,
   type BiomassHexDatum,
   type BiomassOverlayFrame,
@@ -65,6 +66,7 @@ import {
   tilesListAtom,
 } from "@/state/ecotwin-atoms"
 import {
+  biomassTrendAreaSelectionAtom,
   biomassVisualizationAtom,
   demoActiveSimulationIdAtom,
   selectedSimulationSpeciesAtom,
@@ -191,7 +193,10 @@ export function MapViewport() {
   const [mapLoaded, setMapLoaded] = useState(false)
   const [mapViewState, setMapViewState] = useState<SimpleViewState>(INITIAL_VIEW_STATE)
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [biomassAreaDragging, setBiomassAreaDragging] = useState(false)
 
+  const biomassTrendAreaSelection = useAtomValue(biomassTrendAreaSelectionAtom)
+  const setBiomassTrendAreaSelection = useSetAtom(biomassTrendAreaSelectionAtom)
   const biomassVisualization = useAtomValue(biomassVisualizationAtom)
   const demoActiveSimulationId = useAtomValue(demoActiveSimulationIdAtom)
   const selectedSimulationSpecies = useAtomValue(selectedSimulationSpeciesAtom)
@@ -253,10 +258,13 @@ export function MapViewport() {
 
   const tileMarkers = useMemo<TileMarkerDatum[]>(() => {
     if (!tiles?.items?.length) return []
-    return tiles.items.map((tile) => {
-      const { lng, lat } = tileCenterLngLat(tile.x, tile.y, tile.zoom)
-      return { tile, lng, lat, label: formatTileLabel(tile.name) }
-    })
+    return tiles.items
+      .map((tile) => {
+        const center = tileCenter(tile)
+        if (!center) return null
+        return { tile, lng: center.lng, lat: center.lat, label: formatTileLabel(tile.name) }
+      })
+      .filter((marker): marker is TileMarkerDatum => Boolean(marker))
   }, [tiles])
 
   const getTileById = useCallback(
@@ -266,6 +274,11 @@ export function MapViewport() {
       return fromList ?? tileByIdCache[id] ?? null
     },
     [tileByIdCache, tiles?.items]
+  )
+
+  const activeRouteTile = useMemo(
+    () => getTileById(routeTileId),
+    [getTileById, routeTileId]
   )
 
   const visibleTileMarkers = useMemo(() => {
@@ -297,21 +310,12 @@ export function MapViewport() {
   )
   const activeManagementPlanBounds = useMemo<mapboxgl.LngLatBoundsLike | null>(() => {
     if (!activeManagementPlanTile) return null
-
-    const topLeft = tileCornerLngLat(
-      activeManagementPlanTile.x,
-      activeManagementPlanTile.y,
-      activeManagementPlanTile.zoom
-    )
-    const bottomRight = tileCornerLngLat(
-      activeManagementPlanTile.x + 1,
-      activeManagementPlanTile.y + 1,
-      activeManagementPlanTile.zoom
-    )
+    const bounds = tileBounds(activeManagementPlanTile)
+    if (!bounds) return null
 
     return [
-      [topLeft.lng, bottomRight.lat],
-      [bottomRight.lng, topLeft.lat],
+      [bounds.minLng, bounds.minLat],
+      [bounds.maxLng, bounds.maxLat],
     ]
   }, [activeManagementPlanTile])
 
@@ -408,14 +412,14 @@ export function MapViewport() {
     const expected = n * h * w * s
     if (data.length < expected) return null
 
-    const topLeft = tileCornerLngLat(tile.x, tile.y, tile.zoom)
-    const bottomRight = tileCornerLngLat(tile.x + 1, tile.y + 1, tile.zoom)
+    const tileExtent = tileBounds(tile)
+    if (!tileExtent) return null
 
     const bounds: BiomassBounds = {
-      lngMin: topLeft.lng,
-      lngMax: bottomRight.lng,
-      latMin: bottomRight.lat,
-      latMax: topLeft.lat,
+      lngMin: tileExtent.minLng,
+      lngMax: tileExtent.maxLng,
+      latMin: tileExtent.minLat,
+      latMax: tileExtent.maxLat,
     }
 
     return {
@@ -500,11 +504,11 @@ export function MapViewport() {
 
     let canceled = false
     let retryTimer: number | null = null
-    const topLeft = tileCornerLngLat(tile.x, tile.y, tile.zoom)
-    const bottomRight = tileCornerLngLat(tile.x + 1, tile.y + 1, tile.zoom)
+    const tileExtent = tileBounds(tile)
+    if (!tileExtent) return
     const bounds: mapboxgl.LngLatBoundsLike = [
-      [topLeft.lng, bottomRight.lat],
-      [bottomRight.lng, topLeft.lat],
+      [tileExtent.minLng, tileExtent.minLat],
+      [tileExtent.maxLng, tileExtent.maxLat],
     ]
 
     const attemptZoom = () => {
@@ -613,16 +617,14 @@ export function MapViewport() {
     const tile = getTileById(hoveredImageOverlay.tileId)
     if (!tile) return null
 
-    const topLeft = tileCornerLngLat(tile.x, tile.y, tile.zoom)
-    const bottomRight = tileCornerLngLat(tile.x + 1, tile.y + 1, tile.zoom)
-    const topRight = { lng: bottomRight.lng, lat: topLeft.lat }
-    const bottomLeft = { lng: topLeft.lng, lat: bottomRight.lat }
+    const bounds = tileBounds(tile)
+    if (!bounds) return null
 
     const coordinates: mapboxgl.ImageSourceSpecification["coordinates"] = [
-      [topLeft.lng, topLeft.lat],
-      [topRight.lng, topRight.lat],
-      [bottomRight.lng, bottomRight.lat],
-      [bottomLeft.lng, bottomLeft.lat],
+      [bounds.minLng, bounds.maxLat],
+      [bounds.maxLng, bounds.maxLat],
+      [bounds.maxLng, bounds.minLat],
+      [bounds.minLng, bounds.minLat],
     ]
 
     return {
@@ -638,18 +640,8 @@ export function MapViewport() {
     const tile = getTileById(activeOutlineTileId)
     if (!tile) return null
 
-    const topLeft = tileCornerLngLat(tile.x, tile.y, tile.zoom)
-    const bottomRight = tileCornerLngLat(tile.x + 1, tile.y + 1, tile.zoom)
-    const topRight = { lng: bottomRight.lng, lat: topLeft.lat }
-    const bottomLeft = { lng: topLeft.lng, lat: bottomRight.lat }
-
-    const polygon: [number, number][] = [
-      [topLeft.lng, topLeft.lat],
-      [topRight.lng, topRight.lat],
-      [bottomRight.lng, bottomRight.lat],
-      [bottomLeft.lng, bottomLeft.lat],
-      [topLeft.lng, topLeft.lat],
-    ]
+    const polygon = tilePolygon(tile)
+    if (!polygon) return null
 
     return { tile, polygon }
   }, [activeOutlineTileId, getTileById])
@@ -658,14 +650,53 @@ export function MapViewport() {
     if (!isTileRoute || !routeTileId) return null
     const tile = getTileById(routeTileId)
     if (!tile) return null
-    const topLeft = tileCornerLngLat(tile.x, tile.y, tile.zoom)
+    const bounds = tileBounds(tile)
+    if (!bounds) return null
     return {
       tile,
-      lng: topLeft.lng,
-      lat: topLeft.lat,
+      lng: bounds.minLng,
+      lat: bounds.maxLat,
       label: formatTileLabel(tile.name),
     }
   }, [getTileById, isTileRoute, routeTileId])
+
+  const biomassTrendAreaGeoJson = useMemo(() => {
+    if (!isSimulationRoute || !biomassTrendAreaSelection.enabled || !activeRouteTile) return null
+    const bounds = tileBounds(activeRouteTile)
+    if (!bounds) return null
+    const lngSpan = bounds.maxLng - bounds.minLng
+    const latSpan = bounds.maxLat - bounds.minLat
+    const left = Math.max(0, Math.min(1, biomassTrendAreaSelection.left))
+    const top = Math.max(0, Math.min(1, biomassTrendAreaSelection.top))
+    const right = Math.max(left, Math.min(1, left + biomassTrendAreaSelection.width))
+    const bottom = Math.max(top, Math.min(1, top + biomassTrendAreaSelection.height))
+    const minLng = bounds.minLng + left * lngSpan
+    const maxLng = bounds.minLng + right * lngSpan
+    const maxLat = bounds.maxLat - top * latSpan
+    const minLat = bounds.maxLat - bottom * latSpan
+
+    return {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          properties: {},
+          geometry: {
+            type: "Polygon" as const,
+            coordinates: [
+              [
+                [minLng, maxLat],
+                [maxLng, maxLat],
+                [maxLng, minLat],
+                [minLng, minLat],
+                [minLng, maxLat],
+              ],
+            ],
+          },
+        },
+      ],
+    }
+  }, [activeRouteTile, biomassTrendAreaSelection, isSimulationRoute])
 
   const savedActivityAreaGeoJson = useMemo(() => {
     if (!isManagementPlanRoute || !activeManagementPlanTasks.length) return null
@@ -814,6 +845,29 @@ export function MapViewport() {
     }
   }, [activityAreaDrawingActive, activityAreaPoints])
 
+  const debugDotsGeoJson = useMemo(() => {
+    if (!demoConfig.debugDots.length) return null
+    const features = demoConfig.debugDots.flatMap((group) =>
+      group.dots.map((dot) => ({
+        type: "Feature" as const,
+        properties: {
+          groupName: group.name,
+          name: dot.name,
+          color: group.color,
+        },
+        geometry: {
+          type: "Point" as const,
+          coordinates: [dot.lon, dot.lat] as [number, number],
+        },
+      }))
+    )
+    if (!features.length) return null
+    return {
+      type: "FeatureCollection" as const,
+      features,
+    }
+  }, [])
+
   const deckLayers = useMemo<LayersList>(() => {
     const layers: LayersList = []
 
@@ -904,8 +958,38 @@ export function MapViewport() {
     })
   }, [])
 
+  const updateBiomassTrendAreaFromLngLat = useCallback(
+    (lng: number, lat: number) => {
+      if (!activeRouteTile || !biomassTrendAreaSelection.enabled) return
+      const bounds = tileBounds(activeRouteTile)
+      if (!bounds) return
+      const lngSpan = bounds.maxLng - bounds.minLng
+      const latSpan = bounds.maxLat - bounds.minLat
+      if (!lngSpan || !latSpan) return
+
+      const centerX = (lng - bounds.minLng) / lngSpan
+      const centerY = (bounds.maxLat - lat) / latSpan
+      const width = Math.max(0.02, Math.min(1, biomassTrendAreaSelection.width))
+      const height = Math.max(0.02, Math.min(1, biomassTrendAreaSelection.height))
+      setBiomassTrendAreaSelection((prev) => ({
+        ...prev,
+        left: Math.max(0, Math.min(1 - width, centerX - width / 2)),
+        top: Math.max(0, Math.min(1 - height, centerY - height / 2)),
+        width,
+        height,
+      }))
+    },
+    [activeRouteTile, biomassTrendAreaSelection, setBiomassTrendAreaSelection]
+  )
+
   const onTileMouseMove = useCallback(
     (evt: MapLayerMouseEvent) => {
+      if (biomassAreaDragging && isSimulationRoute && biomassTrendAreaSelection.enabled) {
+        updateBiomassTrendAreaFromLngLat(evt.lngLat.lng, evt.lngLat.lat)
+        setHoveredTileId(null)
+        return
+      }
+
       if (tileCreationMode && !isTileRoute && !isManagementPlanRoute) {
         setHoveredTileId(null)
         setTileCreationHoverCandidate(
@@ -931,18 +1015,40 @@ export function MapViewport() {
     [
       activityAreaDrawingActive,
       activityAreaPoints,
+      biomassAreaDragging,
+      biomassTrendAreaSelection.enabled,
       isManagementPlanRoute,
+      isSimulationRoute,
       isTileRoute,
       setActivityAreaHoverPoint,
       setHoveredTileId,
       setTileCreationHoverCandidate,
       tileCreationMode,
       tileCreationZoom,
+      updateBiomassTrendAreaFromLngLat,
     ]
   )
 
+  const onTileMouseDown = useCallback(
+    (evt: MapLayerMouseEvent) => {
+      if (!isSimulationRoute || !biomassTrendAreaSelection.enabled) return
+      setBiomassAreaDragging(true)
+      updateBiomassTrendAreaFromLngLat(evt.lngLat.lng, evt.lngLat.lat)
+    },
+    [biomassTrendAreaSelection.enabled, isSimulationRoute, updateBiomassTrendAreaFromLngLat]
+  )
+
+  const onTileMouseUp = useCallback(() => {
+    setBiomassAreaDragging(false)
+  }, [])
+
   const onTileClick = useCallback(
     (evt: MapLayerMouseEvent) => {
+      if (isSimulationRoute && biomassTrendAreaSelection.enabled) {
+        updateBiomassTrendAreaFromLngLat(evt.lngLat.lng, evt.lngLat.lat)
+        return
+      }
+
       if (tileCreationMode && !isTileRoute && !isManagementPlanRoute) {
         setSelectedTileId(null)
         setTileCreationSelectedCandidate(
@@ -981,13 +1087,16 @@ export function MapViewport() {
     },
     [
       activityAreaDrawingActive,
+      biomassTrendAreaSelection.enabled,
       isManagementPlanRoute,
+      isSimulationRoute,
       isTileRoute,
       setActivityAreaPoints,
       setSelectedTileId,
       setTileCreationSelectedCandidate,
       tileCreationMode,
       tileCreationZoom,
+      updateBiomassTrendAreaFromLngLat,
     ]
   )
 
@@ -1006,6 +1115,8 @@ export function MapViewport() {
             initialViewState={INITIAL_VIEW_STATE}
             onMove={onMove}
             onMouseMove={onTileMouseMove}
+            onMouseDown={onTileMouseDown}
+            onMouseUp={onTileMouseUp}
             onClick={onTileClick}
             interactiveLayerIds={[TILE_HIT_AREA_LAYER_ID, TILE_DOTS_LAYER_ID]}
             scrollZoom={!isTileRoute}
@@ -1017,6 +1128,10 @@ export function MapViewport() {
             cursor={
               tileCreationMode && !isTileRoute && !isManagementPlanRoute
                 ? "crosshair"
+                : biomassTrendAreaSelection.enabled && isSimulationRoute
+                  ? biomassAreaDragging
+                    ? "grabbing"
+                    : "crosshair"
                 : activityAreaDrawingActive
                 ? "crosshair"
                 : hoveredTileId
@@ -1064,6 +1179,45 @@ export function MapViewport() {
                   activeOutlinePolygon={activeOutlinePolygon}
                   zoomedTileLabel={zoomedTileLabel}
                 />
+
+                {biomassTrendAreaGeoJson ? (
+                  <Source id="biomass-trend-area" type="geojson" data={biomassTrendAreaGeoJson}>
+                    <Layer
+                      id="biomass-trend-area-fill"
+                      type="fill"
+                      paint={{
+                        "fill-color": "#0f766e",
+                        "fill-opacity": 0.16,
+                      }}
+                    />
+                    <Layer
+                      id="biomass-trend-area-line"
+                      type="line"
+                      paint={{
+                        "line-color": "#0f766e",
+                        "line-width": 2,
+                      }}
+                    />
+                  </Source>
+                ) : null}
+
+                {debugDotsGeoJson ? (
+                  <Source id="debug-dots" type="geojson" data={debugDotsGeoJson}>
+                    <Layer
+                      id="debug-dots-layer"
+                      type="circle"
+                      paint={{
+                        "circle-radius": 6,
+                        "circle-color": ["get", "color"],
+                        "circle-opacity": 1,
+                        "circle-pitch-alignment": "viewport",
+                        "circle-pitch-scale": "viewport",
+                        "circle-stroke-color": "#ffffff",
+                        "circle-stroke-width": 2,
+                      }}
+                    />
+                  </Source>
+                ) : null}
 
                 {tileCreationHoverGeoJson ? (
                   <Source id="tile-creation-hover" type="geojson" data={tileCreationHoverGeoJson}>

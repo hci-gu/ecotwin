@@ -148,9 +148,15 @@ export const fetchTileByIdAtom = atom(null, async (get, set, args: { id: string;
         "heightmap,landcover,oceanData",
       fields: args.fields,
     })
-    const xyzKey = `${tile.zoom}/${tile.x}/${tile.y}`
     set(tileByIdCacheAtom, (prev) => ({ ...prev, [tile.id]: tile }))
-    set(tileByXYZCacheAtom, (prev) => ({ ...prev, [xyzKey]: tile }))
+    if (
+      typeof tile.zoom === "number" &&
+      typeof tile.x === "number" &&
+      typeof tile.y === "number"
+    ) {
+      const xyzKey = `${tile.zoom}/${tile.x}/${tile.y}`
+      set(tileByXYZCacheAtom, (prev) => ({ ...prev, [xyzKey]: tile }))
+    }
     set(tilesListAtom, (prev) => mergeTileIntoList(prev, tile))
     return tile
   } catch (err) {

@@ -151,6 +151,10 @@ export function MapPage() {
     if (!selectedTile) return []
 
     return [
+      {
+        label: t("common.type"),
+        value: selectedTile.type === "custom" ? t("tiles.customTile") : t("tiles.standardTile"),
+      },
       formatArea(tileAreaKm2(selectedTile))
         ? { label: t("common.area"), value: formatArea(tileAreaKm2(selectedTile))! }
         : null,
@@ -200,6 +204,7 @@ export function MapPage() {
     return (
       tiles.items.find(
         (tile) =>
+          tile.type !== "custom" &&
           tile.x === tileCreationSelectedCandidate.x &&
           tile.y === tileCreationSelectedCandidate.y &&
           tile.zoom === tileCreationSelectedCandidate.zoom
@@ -210,6 +215,7 @@ export function MapPage() {
   const preferredTileCreationZoom = useMemo(() => {
     const zoomCounts = new Map<number, number>()
     for (const tile of tiles?.items ?? []) {
+      if (tile.type === "custom" || typeof tile.zoom !== "number") continue
       zoomCounts.set(tile.zoom, (zoomCounts.get(tile.zoom) ?? 0) + 1)
     }
     let bestZoom = 6
@@ -282,6 +288,7 @@ export function MapPage() {
       const tile = await createTile({
         name: `Location ${tileCreationSelectedCandidate.zoom}/${tileCreationSelectedCandidate.x}/${tileCreationSelectedCandidate.y}`,
         visible: true,
+        type: "standard",
         x: tileCreationSelectedCandidate.x,
         y: tileCreationSelectedCandidate.y,
         zoom: tileCreationSelectedCandidate.zoom,

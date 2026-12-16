@@ -10,3 +10,19 @@ export const biomassVisualizationAtom = atom<BiomassVisualizationType>("screenGr
 export const selectedSimulationSpeciesAtom = atom<string[] | null>(null)
 export const visibleManagementPlanAreaIdsAtom = atom<string[] | null>(null)
 export const demoActiveSimulationIdAtom = atom<string | null>(null)
+
+export type BiomassTrendAreaSelection = {
+  enabled: boolean
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export const biomassTrendAreaSelectionAtom = atom<BiomassTrendAreaSelection>({
+  enabled: false,
+  left: 0.25,
+  top: 0.25,
+  width: 0.5,
+  height: 0.5,
+})

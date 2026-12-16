@@ -43,9 +43,27 @@ export async function getTileByXYZ(
 }
 
 export async function createTile(
-  data: Partial<Pick<Tile, "name" | "visible" | "x" | "y" | "zoom" | "bbox">>
+  data: Partial<Pick<Tile, "name" | "visible" | "type" | "x" | "y" | "zoom" | "bbox">>
 ) {
   return pb.collection("tiles").create<Tile>(data)
+}
+
+export type TileCutoutRequest = {
+  name?: string
+  visible?: boolean
+  left: number
+  top: number
+  size: number
+}
+
+export async function createTileCutout(sourceTileId: string, data: TileCutoutRequest) {
+  return pb.send<Tile>(`/tiles/${sourceTileId}/cutout`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(data),
+  })
 }
 
 export async function getHeightmap(id: string) {

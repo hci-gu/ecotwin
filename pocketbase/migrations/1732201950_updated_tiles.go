@@ -13,7 +13,7 @@ func init() {
 		}
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "0lf3xjtm",
 			"name": "oceanData",

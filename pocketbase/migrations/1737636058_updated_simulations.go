@@ -16,7 +16,7 @@ func init() {
 		collection.Fields.RemoveById("ifbvnezf")
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "wqbwx8nd",
 			"name": "options",
@@ -39,7 +39,7 @@ func init() {
 		}
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "ifbvnezf",
 			"name": "timesteps",

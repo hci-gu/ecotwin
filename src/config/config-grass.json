@@ -1,0 +1,59 @@
+{
+  "tileId": "cdv9wjux5rv6eqr",
+  "managementPlanId": "nc2euuqr6ow8ral",
+  "scenario": "project",
+  "debug_dots": [],
+  "simulation": {
+    "steps": 5000,
+    "lengthYears": 3,
+    "runs": 2
+  },
+  "impactControls": [
+    {
+      "id": "grass",
+      "label": "Grass impact",
+      "value": 1
+    },
+    {
+      "id": "fence",
+      "label": "Fence impact",
+      "value": 1
+    }
+  ],
+  "mapLayers": [
+    "Meadow vegetation",
+    "Forest vegetation",
+    "Insects",
+    "Insect-feeding birds",
+    "Seed and berry birds",
+    "Small rodents",
+    "Foxes",
+    "Ungulates"
+  ],
+  "startingValues": [
+    {
+      "label": "Total biomass",
+      "value": "15 tonnes"
+    },
+    {
+      "label": "Insects",
+      "value": "8 tonnes"
+    },
+    {
+      "label": "Insect-feeding birds",
+      "value": "0.05 tonnes"
+    },
+    {
+      "label": "Small rodents",
+      "value": "3 tonnes"
+    },
+    {
+      "label": "Foxes",
+      "value": "0.02 tonnes"
+    },
+    {
+      "label": "Ungulates",
+      "value": "4 tonnes"
+    }
+  ]
+}

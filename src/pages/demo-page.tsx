@@ -29,7 +29,7 @@ import {
   visibleManagementPlanAreaIdsAtom,
 } from "@/state/simulation-ui-state"
 import { getActivityTypeLabel, marineSpecies } from "@/config/ecotwin-domain"
-import { deleteSimulation } from "@/state/ecotwin-api"
+import { deleteSimulation, listSimulations } from "@/state/ecotwin-api"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   CheckmarkCircle02Icon,
@@ -41,6 +41,18 @@ import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react"
 
 type DemoScenario = "baseline" | "project"
+type DemoPreloadRun = {
+  scenario: DemoScenario
+  impactValues: Record<string, number>
+  planTaskSignature: string
+}
+
+const demoTimelineTickDurationDays = 0.25
+const demoScenarios: DemoScenario[] = ["baseline", "project"]
+const demoSimulationListOptions = {
+  sort: "-created",
+  expand: "plan,plan.tile,plan.tasks",
+}
 
 const scenarioLabels: Record<DemoScenario, string> = {
   baseline: t("demo.nullAlternative"),
@@ -49,10 +61,8 @@ const scenarioLabels: Record<DemoScenario, string> = {
 
 const demoControlActivityTypes = {
   trawling: "trawlArea",
-  noise: "windFarm",
   rotor: "seaLane",
 } as const
-const nullAlternativeDisabledTaskIds = ["2ozfhkbzh8d6oxi"]
 const demoLeftRail = "calc(var(--spacing-pane) + 20rem + var(--spacing-pane))"
 const demoTileWidth = "min(calc(100vh - 13rem), calc(100vw - var(--spacing-pane) * 4 - 20rem - 26rem))"
 const demoRightPaneLeft = `calc(${demoLeftRail} + ${demoTileWidth} + var(--spacing-pane))`
@@ -106,9 +116,10 @@ function demoCacheKey(args: {
   planTaskSignature: string
 }) {
   return JSON.stringify({
-    version: 6,
+    version: 7,
     scenario: args.scenario,
     impacts: stableDemoImpactValues(args.impactValues),
+    steps: demoConfig.simulation.steps,
     years: demoConfig.simulation.lengthYears,
     runs: demoConfig.simulation.runs,
     planId: demoConfig.managementPlanId,
@@ -130,8 +141,61 @@ function stablePlanTaskSignature(tasks: Task[]) {
   )
 }
 
+function demoActivityImpactsForValues(values: Record<string, number>) {
+  const impacts: Record<string, number> = {}
+  for (const [controlId, activityType] of Object.entries(demoControlActivityTypes)) {
+    const value = values[controlId] ?? 1
+    impacts[activityType] = Math.max(0, Math.min(5, value))
+  }
+  return impacts
+}
+
+function demoNoiseImpactForValues(values: Record<string, number>) {
+  return Math.max(0, Math.min(5, values.noise ?? 1))
+}
+
+function demoImpactPermutations(args: {
+  variableControlIds: Set<string>
+  fixedValues: Record<string, number>
+}) {
+  const controlIds = demoConfig.impactControls.map((control) => control.id)
+  const values = [0, 1, 2, 3, 4, 5]
+  const result: Record<string, number>[] = []
+
+  function visit(index: number, current: Record<string, number>) {
+    if (index >= controlIds.length) {
+      result.push({ ...current })
+      return
+    }
+    const controlId = controlIds[index]
+    const controlValues = args.variableControlIds.has(controlId)
+      ? values
+      : [Math.max(0, Math.min(5, args.fixedValues[controlId] ?? 1))]
+    for (const value of controlValues) {
+      visit(index + 1, { ...current, [controlId]: value })
+    }
+  }
+
+  visit(0, {})
+  return result
+}
+
 function disabledTaskIdsForScenario(scenario: DemoScenario) {
-  return scenario === "baseline" ? nullAlternativeDisabledTaskIds : []
+  return demoConfig.scenarioDisabledTaskIds[scenario] ?? []
+}
+
+function effectiveTasksForScenario(tasks: Task[], scenario: DemoScenario) {
+  const disabledTaskIds = disabledTaskIdsForScenario(scenario)
+  if (!disabledTaskIds.length) return tasks
+  const disabled = new Set(disabledTaskIds)
+  return tasks.filter((task) => !disabled.has(task.id))
+}
+
+function localDateString(date = new Date()) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return `${year}-${month}-${day}`
 }
 
 function simulationOptions(simulation?: Simulation | null) {
@@ -164,12 +228,27 @@ export function DemoPage() {
   )
   const [runPending, setRunPending] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
+  const [preloadConfigOpen, setPreloadConfigOpen] = useState(false)
+  const [preloadPending, setPreloadPending] = useState(false)
+  const [preloadProgress, setPreloadProgress] = useState<{ done: number; total: number } | null>(null)
+  const [preloadMessage, setPreloadMessage] = useState<string | null>(null)
+  const [preloadScenarios, setPreloadScenarios] = useState<Set<DemoScenario>>(
+    () => new Set([demoConfig.scenario])
+  )
+  const [preloadVariableControlIds, setPreloadVariableControlIds] = useState<Set<string>>(
+    () => new Set(demoConfig.impactControls.map((control) => control.id))
+  )
+  const [preloadFixedValues, setPreloadFixedValues] = useState<Record<string, number>>(() =>
+    Object.fromEntries(demoConfig.impactControls.map((control) => [control.id, control.value]))
+  )
+  const [demoTimelineStartDate] = useState(() => localDateString())
 
   const tiles = useAtomValue(tilesListAtom)
   const tileByIdCache = useAtomValue(tileByIdCacheAtom)
   const managementPlans = useAtomValue(managementPlansAtom)
   const managementPlanByIdCache = useAtomValue(managementPlanByIdCacheAtom)
   const simulations = useAtomValue(simulationsAtom)
+  const setSimulations = useSetAtom(simulationsAtom)
   const simulationResults = useAtomValue(simulationResultByRecordIdAtom)
   const setSimulationResults = useSetAtom(simulationResultByRecordIdAtom)
   const [biomassVisualization, setBiomassVisualization] = useAtom(biomassVisualizationAtom)
@@ -203,26 +282,29 @@ export function DemoPage() {
     [managementPlan?.expand?.tasks]
   )
   const disabledTaskIds = useMemo(() => disabledTaskIdsForScenario(scenario), [scenario])
-  const effectivePlanTasks = useMemo(() => {
-    if (!disabledTaskIds.length) return planTasks
-    const disabled = new Set(disabledTaskIds)
-    return planTasks.filter((task) => !disabled.has(task.id))
-  }, [disabledTaskIds, planTasks])
+  const effectivePlanTasks = useMemo(
+    () => effectiveTasksForScenario(planTasks, scenario),
+    [planTasks, scenario]
+  )
   const planAreaEntries = useMemo(() => managementPlanAreaLegendEntries(effectivePlanTasks), [effectivePlanTasks])
   const planAreaIdsKey = useMemo(
     () => planAreaEntries.map((entry) => entry.id).join("|"),
     [planAreaEntries]
   )
   const [enabledPlanAreaIds, setEnabledPlanAreaIds] = useState<Set<string>>(() => new Set())
-  const planTaskSignature = useMemo(() => stablePlanTaskSignature(effectivePlanTasks), [effectivePlanTasks])
+  const planTaskSignatureByScenario = useMemo(() => {
+    return Object.fromEntries(
+      demoScenarios.map((scenarioValue) => [
+        scenarioValue,
+        stablePlanTaskSignature(effectiveTasksForScenario(planTasks, scenarioValue)),
+      ])
+    ) as Record<DemoScenario, string>
+  }, [planTasks])
+  const planTaskSignature = planTaskSignatureByScenario[scenario]
   const demoActivityImpacts = useMemo(() => {
-    const impacts: Record<string, number> = {}
-    for (const [controlId, activityType] of Object.entries(demoControlActivityTypes)) {
-      const value = impactValues[controlId] ?? 1
-      impacts[activityType] = Math.max(0, Math.min(5, value))
-    }
-    return impacts
+    return demoActivityImpactsForValues(impactValues)
   }, [impactValues])
+  const demoNoiseImpact = demoNoiseImpactForValues(impactValues)
 
   useEffect(() => {
     const speciesIds = demoSpeciesLayers
@@ -273,6 +355,46 @@ export function DemoPage() {
 
   const activeResult = activeSimulation ? simulationResults[activeSimulation.id] ?? null : null
   const hasCachedCurrentConfig = Boolean(cachedConfigSimulation)
+  const preloadPermutations = useMemo(
+    () =>
+      demoImpactPermutations({
+        variableControlIds: preloadVariableControlIds,
+        fixedValues: preloadFixedValues,
+      }),
+    [preloadFixedValues, preloadVariableControlIds]
+  )
+  const preloadRuns = useMemo<DemoPreloadRun[]>(() => {
+    return [...preloadScenarios].flatMap((scenarioValue) =>
+      preloadPermutations.map((values) => ({
+        scenario: scenarioValue,
+        impactValues: values,
+        planTaskSignature: planTaskSignatureByScenario[scenarioValue],
+      }))
+    )
+  }, [planTaskSignatureByScenario, preloadPermutations, preloadScenarios])
+  const preloadPreview = useMemo(() => {
+    let cached = 0
+    for (const run of preloadRuns) {
+      const key = demoCacheKey({
+        scenario: run.scenario,
+        impactValues: run.impactValues,
+        planTaskSignature: run.planTaskSignature,
+      })
+      const existing = simulations?.find((simulation) => {
+        const options = simulationOptions(simulation)
+        const isCurrentPlan =
+          simulation.plan === demoConfig.managementPlanId ||
+          simulation.expand?.plan?.id === demoConfig.managementPlanId
+        return isCurrentPlan && options.demoCacheKey === key && isCompletedSimulation(simulation)
+      })
+      if (existing) cached += 1
+    }
+    return {
+      total: preloadRuns.length,
+      cached,
+      missing: Math.max(0, preloadRuns.length - cached),
+    }
+  }, [preloadRuns, simulations])
 
   function clearActiveSimulationForConfigChange() {
     setActiveSimulationId(null)
@@ -341,7 +463,9 @@ export function DemoPage() {
           demoCacheKey: currentDemoCacheKey,
           demoPlanTaskSignature: planTaskSignature,
           demoActivityImpacts,
+          noiseImpact: demoNoiseImpact,
           years: demoConfig.simulation.lengthYears,
+          steps: demoConfig.simulation.steps,
           runs: demoConfig.simulation.runs,
         },
       })
@@ -349,7 +473,7 @@ export function DemoPage() {
       const result = await fetchSimulationResultByRecordId({
         simulationRecordId: simulation.id,
         options: {
-          max_steps: demoConfig.simulation.lengthYears * 365,
+          max_steps: demoConfig.simulation.steps,
           runs: demoConfig.simulation.runs,
         },
       })
@@ -364,8 +488,258 @@ export function DemoPage() {
     }
   }
 
+  async function handleOpenPreloadConfig() {
+    try {
+      setSimulations(await listSimulations(demoSimulationListOptions))
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err))
+    }
+    setPreloadScenarios(new Set([scenario]))
+    setPreloadFixedValues((prev) => ({
+      ...prev,
+      ...Object.fromEntries(
+        demoConfig.impactControls.map((control) => [
+          control.id,
+          Math.max(0, Math.min(5, impactValues[control.id] ?? control.value)),
+        ])
+      ),
+    }))
+    setPreloadConfigOpen(true)
+  }
+
+  function togglePreloadScenario(scenarioValue: DemoScenario) {
+    setPreloadScenarios((prev) => {
+      const next = new Set(prev)
+      if (next.has(scenarioValue)) next.delete(scenarioValue)
+      else next.add(scenarioValue)
+      return next
+    })
+  }
+
+  function togglePreloadVariableControl(controlId: string) {
+    setPreloadVariableControlIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(controlId)) next.delete(controlId)
+      else next.add(controlId)
+      return next
+    })
+  }
+
+  async function handlePreloadDemoPermutations(runs: DemoPreloadRun[]) {
+    if (!demoConfig.managementPlanId) return
+    setPreloadPending(true)
+    setPreloadMessage(null)
+    setRunError(null)
+    setPreloadProgress({ done: 0, total: runs.length })
+    setPreloadConfigOpen(false)
+
+    try {
+      const latestSimulations = await listSimulations(demoSimulationListOptions)
+      setSimulations(latestSimulations)
+      const simulationsByCacheKey = new Map<string, Simulation>()
+      for (const simulation of latestSimulations) {
+        const options = simulationOptions(simulation)
+        if (typeof options.demoCacheKey !== "string") continue
+        const isCurrentPlan =
+          simulation.plan === demoConfig.managementPlanId ||
+          simulation.expand?.plan?.id === demoConfig.managementPlanId
+        if (!isCurrentPlan) continue
+        simulationsByCacheKey.set(options.demoCacheKey, simulation)
+      }
+
+      let done = 0
+      for (const run of runs) {
+        const key = demoCacheKey({
+          scenario: run.scenario,
+          impactValues: run.impactValues,
+          planTaskSignature: run.planTaskSignature,
+        })
+        let simulation = simulationsByCacheKey.get(key) ?? null
+
+        if (simulation && isCompletedSimulation(simulation)) {
+          done += 1
+          setPreloadProgress({ done, total: runs.length })
+          continue
+        }
+
+        if (!simulation) {
+          simulation = await createSimulation({
+            planId: demoConfig.managementPlanId,
+            options: {
+              scenario: run.scenario,
+              disabledTaskIds: disabledTaskIdsForScenario(run.scenario),
+              demoCacheKey: key,
+              demoPlanTaskSignature: run.planTaskSignature,
+              demoActivityImpacts: demoActivityImpactsForValues(run.impactValues),
+              noiseImpact: demoNoiseImpactForValues(run.impactValues),
+              years: demoConfig.simulation.lengthYears,
+              steps: demoConfig.simulation.steps,
+              runs: demoConfig.simulation.runs,
+            },
+          })
+          simulationsByCacheKey.set(key, simulation)
+        }
+
+        const result = await fetchSimulationResultByRecordId({
+          simulationRecordId: simulation.id,
+          options: {
+            max_steps: demoConfig.simulation.steps,
+            runs: demoConfig.simulation.runs,
+          },
+        })
+        if (!result) {
+          throw new Error(t("demo.simulationFinishedWithoutResult"))
+        }
+
+        done += 1
+        setPreloadProgress({ done, total: runs.length })
+      }
+
+      setPreloadMessage(t("demo.preloadComplete", { count: runs.length }))
+      await refreshSimulations()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      setPreloadMessage(t("demo.preloadFailed", { message }))
+    } finally {
+      setPreloadPending(false)
+    }
+  }
+
   return (
     <>
+      {preloadConfigOpen ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/35 px-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-xl rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="text-lg font-semibold text-zinc-950">{t("demo.preloadConfigure")}</div>
+                <div className="mt-1 text-xs text-zinc-500">{t("demo.preloadConfigureHelp")}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreloadConfigOpen(false)}
+                className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+
+            <div className="mt-5 rounded-md border border-zinc-200 bg-zinc-50/80 p-3">
+              <div className="text-xs font-semibold text-zinc-900">{t("demo.preloadScenarios")}</div>
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {demoScenarios.map((scenarioValue) => (
+                  <label
+                    key={scenarioValue}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={preloadScenarios.has(scenarioValue)}
+                      onChange={() => togglePreloadScenario(scenarioValue)}
+                      className="size-3 accent-zinc-900"
+                    />
+                    {scenarioLabels[scenarioValue]}
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-3">
+              {demoConfig.impactControls.map((control) => {
+                const varies = preloadVariableControlIds.has(control.id)
+                const fixedValue = preloadFixedValues[control.id] ?? control.value
+                return (
+                  <div key={control.id} className="rounded-md border border-zinc-200 bg-zinc-50/80 p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-sm font-semibold text-zinc-900">{control.label}</div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {varies
+                            ? t("demo.preloadValuesZeroToFive")
+                            : t("demo.preloadFixedValue", { value: fixedValue })}
+                        </div>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] font-medium text-zinc-700">
+                        <input
+                          type="checkbox"
+                          checked={varies}
+                          onChange={() => togglePreloadVariableControl(control.id)}
+                          className="size-3 accent-zinc-900"
+                        />
+                        {t("demo.preloadVary")}
+                      </label>
+                    </div>
+
+                    {!varies ? (
+                      <div className="mt-3">
+                        <input
+                          type="range"
+                          min={0}
+                          max={5}
+                          step={1}
+                          value={fixedValue}
+                          onChange={(event) =>
+                            setPreloadFixedValues((prev) => ({
+                              ...prev,
+                              [control.id]: Number(event.target.value),
+                            }))
+                          }
+                          className="w-full accent-zinc-800"
+                        />
+                        <div className="grid grid-cols-6 text-center text-[11px] text-zinc-400">
+                          {[0, 1, 2, 3, 4, 5].map((mark) => (
+                            <span key={mark}>{mark}</span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="mt-5 grid grid-cols-3 gap-2 text-[11px] text-zinc-700">
+              <div className="rounded-md border border-zinc-200 bg-white px-3 py-2">
+                <div className="font-bold uppercase tracking-wider text-zinc-400">
+                  {t("demo.preloadRunsRequired")}
+                </div>
+                <div className="mt-1 text-sm font-semibold text-zinc-950">{preloadPreview.total}</div>
+              </div>
+              <div className="rounded-md border border-zinc-200 bg-white px-3 py-2">
+                <div className="font-bold uppercase tracking-wider text-zinc-400">
+                  {t("demo.preloadCached")}
+                </div>
+                <div className="mt-1 text-sm font-semibold text-zinc-950">{preloadPreview.cached}</div>
+              </div>
+              <div className="rounded-md border border-zinc-200 bg-white px-3 py-2">
+                <div className="font-bold uppercase tracking-wider text-zinc-400">
+                  {t("demo.preloadMissing")}
+                </div>
+                <div className="mt-1 text-sm font-semibold text-zinc-950">{preloadPreview.missing}</div>
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPreloadConfigOpen(false)}
+                className="rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={preloadPending || !preloadPreview.total}
+                onClick={() => void handlePreloadDemoPermutations(preloadRuns)}
+                className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+              >
+                {preloadPending ? t("demo.preloading") : t("demo.startPreload")}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <aside className="absolute bottom-pane left-pane top-[calc(var(--spacing-pane)*2+3.5rem)] z-30 flex w-80 flex-col gap-pane">
         <section className="flex min-h-0 flex-col overflow-hidden rounded-pane border border-white/40 bg-white/82 shadow-2xl backdrop-blur-md">
           <div className="border-b border-zinc-200/80 px-4 py-3">
@@ -556,14 +930,32 @@ export function DemoPage() {
                 <Button
                   type="button"
                   onClick={handleRunSimulation}
-                  disabled={runPending || !demoConfig.managementPlanId}
+                  disabled={runPending || preloadPending || !demoConfig.managementPlanId}
                   className="gap-2 bg-zinc-900 text-white hover:bg-zinc-800"
                 >
                   <HugeiconsIcon icon={PlayIcon} size={16} />
                   {runPending ? t("demo.running") : hasCachedCurrentConfig ? t("demo.regenerate") : t("common.run")}
                 </Button>
+                <Button
+                  type="button"
+                  onClick={() => void handleOpenPreloadConfig()}
+                  disabled={runPending || preloadPending || !demoConfig.managementPlanId}
+                  variant="outline"
+                  className="gap-2 bg-white/80"
+                >
+                  <HugeiconsIcon icon={Settings02Icon} size={16} />
+                  {preloadPending ? t("demo.preloading") : t("demo.preloadAll")}
+                </Button>
               </div>
             </div>
+
+            {preloadProgress || preloadMessage ? (
+              <div className="mt-3 rounded-md border border-zinc-200 bg-white/70 px-3 py-2 text-[11px] font-medium text-zinc-600">
+                {preloadPending && preloadProgress
+                  ? t("demo.preloadProgress", preloadProgress)
+                  : preloadMessage}
+              </div>
+            ) : null}
 
             <div className="mt-3 grid grid-cols-2 gap-2">
               <div className="rounded-md border border-zinc-200 bg-white/70 px-3 py-2">
@@ -572,7 +964,7 @@ export function DemoPage() {
                   {t("demo.length")}
                 </div>
                 <div className="mt-1 text-sm font-semibold text-zinc-950">
-                  {t("demo.years", { count: demoConfig.simulation.lengthYears })}
+                  {t("demo.steps", { count: demoConfig.simulation.steps })}
                 </div>
               </div>
               <div className="rounded-md border border-zinc-200 bg-white/70 px-3 py-2">
@@ -606,6 +998,8 @@ export function DemoPage() {
                     result={activeResult}
                     height={300}
                     selectedSpecies={selectedSpecies}
+                    startDate={demoTimelineStartDate}
+                    tickDurationDays={demoTimelineTickDurationDays}
                   />
                 ) : (
                   <div className="grid h-[300px] place-items-center rounded-md bg-zinc-50 text-center text-xs text-zinc-500">
@@ -672,9 +1066,9 @@ export function DemoPage() {
           <SimulationTimeline
             steps={activeResult.steps}
             episodeLength={activeResult.episode_length}
-            startDate={activeResult.start_date}
-            endDate={activeResult.end_date}
-            tickDurationDays={activeResult.tick_duration_days}
+            startDate={demoTimelineStartDate}
+            endDate={null}
+            tickDurationDays={demoTimelineTickDurationDays}
           />
         </BottomPane>
       ) : null}

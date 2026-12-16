@@ -19,9 +19,10 @@ export type ManagementPlanAreaSummary = {
 export type Tile = RecordModel & {
   name?: string
   visible?: boolean
-  x: number
-  y: number
-  zoom: number
+  type?: "standard" | "custom"
+  x?: number
+  y?: number
+  zoom?: number
   bbox?: unknown
   metersPerPixel?: number
   landcoverStatus?: TileAssetStatus

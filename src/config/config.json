@@ -1,10 +1,20 @@
 {
-  "tileId": "kizt8fh4h5s4prz",
-  "managementPlanId": "n3pjykc47iu38iw",
-  "scenario": "Mareld",
+  "tileId": "867c60pro74or27",
+  "managementPlanId": "m7lzj7tguwyvbyy",
+  "scenario": "project",
+  "scenarioDisabledTaskIds": {
+    "baseline": [
+      "1lfv58emjeznzgb"
+    ],
+    "project": [
+      "63jswdy30vnghs1"
+    ]
+  },
+  "debug_dots": [],
   "simulation": {
+    "steps": 5000,
     "lengthYears": 3,
-    "runs": 5
+    "runs": 2
   },
   "impactControls": [
     {

@@ -15,4 +15,14 @@ export {
   ZOOMED_TILE_LABEL_SOURCE_ID,
 } from "./mapbox-tile-overlays"
 export type { OutlineDatum, TileMarkerDatum, ZoomedTileLabelDatum } from "./mapbox-tile-overlays"
-export { formatTileLabel, tileCenterLngLat, tileCornerLngLat } from "./tile-utils"
+export {
+  formatTileLabel,
+  parseTileBbox,
+  parseTileBboxValue,
+  tileBounds,
+  tileCenter,
+  tileCenterLngLat,
+  tileCornerLngLat,
+  tilePolygon,
+} from "./tile-utils"
+export type { TileBbox } from "./tile-utils"

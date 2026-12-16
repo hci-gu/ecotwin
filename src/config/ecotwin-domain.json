@@ -5,7 +5,15 @@
     { "id": "pelagicFish", "label": "Pelagic fish" },
     { "id": "codfish", "label": "Codfish" },
     { "id": "porpoises", "label": "Porpoises" },
-    { "id": "seabirds", "label": "Seabirds" }
+    { "id": "seabirds", "label": "Seabirds" },
+    { "id": "meadowVegetation", "label": "Meadow vegetation" },
+    { "id": "forestVegetation", "label": "Forest vegetation" },
+    { "id": "insects", "label": "Insects" },
+    { "id": "insectFeedingBirds", "label": "Insect-feeding birds" },
+    { "id": "seedAndBerryBirds", "label": "Seed and berry birds" },
+    { "id": "smallRodents", "label": "Small rodents" },
+    { "id": "foxes", "label": "Foxes" },
+    { "id": "ungulates", "label": "Ungulates" }
   ],
   "constructionCategories": [
     { "id": "offshorePlatform", "label": "Offshore platform" },

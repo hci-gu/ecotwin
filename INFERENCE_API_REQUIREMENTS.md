@@ -83,10 +83,10 @@ Required form fields:
 
 - `request`: JSON `ModelRunRequest`.
 - `texture`: model-ready raster file.
-- `depth`: model-ready depth raster file.
 
 Optional form fields:
 
+- `depth`: model-ready depth raster file.
 - `noise_impact`: grayscale noise-impact raster file where black is no impact and white is max impact.
 - `mask`: repeated raster mask files. Each file must match one entry in `request.masks[]`.
 
@@ -238,7 +238,7 @@ Unknown keys must be ignored unless they make the request ambiguous.
 `depth`:
 
 - Model-ready depth raster.
-- PNG is required for the first implementation.
+- PNG is expected when provided.
 - Must use the same dimensions, orientation, and bounds as `texture`.
 
 `mask`:
@@ -404,7 +404,7 @@ The inference API is ready when:
 
 - `GET /health` returns `200`.
 - `GET /v1/models` returns `200` and a JSON array.
-- `POST /v1/runs` accepts `request`, `texture`, `depth`, and optional `mask` files.
+- `POST /v1/runs` accepts required `request` and `texture` fields, plus optional `depth` and `mask` files.
 - The service either returns a completed result or exposes status via `GET /v1/runs/{run_id}`.
 - Completed results include all required result fields.
 - `shape[0] === steps.length`.

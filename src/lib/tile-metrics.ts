@@ -3,6 +3,7 @@ import {
   normalizedTickDurationDays,
 } from "@/lib/simulation-dates"
 import { t } from "@/lib/translations"
+import { parseTileBbox } from "@/map-layers/tile-utils"
 import type { SimulationResultBase64, Tile } from "@/state/ecotwin-types"
 
 const EARTH_RADIUS_METERS = 6378137
@@ -10,39 +11,6 @@ const EARTH_RADIUS_METERS = 6378137
 export type DetailRow = {
   label: string
   value: string
-}
-
-export function parseTileBbox(tile?: Tile | null) {
-  const value = tile?.bbox
-  if (!value) return null
-
-  if (typeof value === "string") {
-    const parsed = value
-      .replace("[", "")
-      .replace("]", "")
-      .split(",")
-      .map((part) => Number(part.trim()))
-    if (parsed.length !== 4 || parsed.some((part) => !Number.isFinite(part))) return null
-    return {
-      minLng: parsed[0],
-      minLat: parsed[1],
-      maxLng: parsed[2],
-      maxLat: parsed[3],
-    }
-  }
-
-  if (Array.isArray(value) && value.length >= 4) {
-    const parsed = value.slice(0, 4).map((part) => Number(part))
-    if (parsed.some((part) => !Number.isFinite(part))) return null
-    return {
-      minLng: parsed[0],
-      minLat: parsed[1],
-      maxLng: parsed[2],
-      maxLat: parsed[3],
-    }
-  }
-
-  return null
 }
 
 export function tileAreaKm2(tile?: Tile | null) {

@@ -59,7 +59,7 @@ The orchestrator is the only layer that should understand both ECOTWIN applicati
 
 Required responsibilities:
 
-- Load or receive the simulation record, linked management plan, linked tile, task list, landcover raster, and depth raster.
+- Load or receive the simulation record, linked management plan, linked tile, task list, landcover raster, and optional depth raster.
 - Validate application data before inference.
 - Normalize management plan activities into a stable application snapshot for `simulations.inputJson`.
 - Derive time defaults:
@@ -310,10 +310,10 @@ Required fields:
 
 - `request`: JSON `ModelRunRequest`.
 - `texture`: model-ready raster file.
-- `depth`: model-ready depth raster file.
 
 Optional fields:
 
+- `depth`: model-ready depth raster file.
 - `mask`: repeated raster mask files referenced by `request.pressures[].scope.mask_id`.
 
 `ModelRunRequest`:
@@ -576,7 +576,7 @@ The integration is UI-compatible and inference-decoupled when all of these pass:
 - The inference API does not receive PocketBase collection names, field names, file URLs, or record lifecycle instructions.
 - The orchestrator translates ECOTWIN `managementPlan` data into a model-ready `ModelRunRequest`.
 - `GET /simulate/agents` returns `200` and a JSON array mapped from inference `GET /v1/models`.
-- The orchestrator can run a simulation from texture, depth, options, and optional masks.
+- The orchestrator can run a simulation from texture, options, and optional depth or mask files.
 - The UI-facing response includes all required `SimulationResultBase64` fields.
 - `shape[0] === steps.length`.
 - `shape[3] === species.length`.

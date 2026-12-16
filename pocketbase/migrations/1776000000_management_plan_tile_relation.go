@@ -13,7 +13,7 @@ func init() {
 		}
 
 		if plans.Fields.GetByName("tile") == nil {
-			if err := plans.Fields.AddMarshaledJSON([]byte(`{
+			if err := addLegacyField(&plans.Fields, []byte(`{
 				"cascadeDelete": false,
 				"collectionId": "ewi0x38j6dujau8",
 				"displayFields": ["name"],

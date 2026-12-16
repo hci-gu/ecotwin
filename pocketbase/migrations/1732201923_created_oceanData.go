@@ -75,8 +75,13 @@ func init() {
 			"options": {}
 		}`
 
+		raw, err := normalizeLegacyCollectionJSON([]byte(jsonData))
+		if err != nil {
+			return err
+		}
+
 		collection := &core.Collection{}
-		if err := json.Unmarshal([]byte(jsonData), &collection); err != nil {
+		if err := json.Unmarshal(raw, &collection); err != nil {
 			return err
 		}
 

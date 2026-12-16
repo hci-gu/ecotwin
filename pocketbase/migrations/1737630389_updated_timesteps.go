@@ -19,7 +19,7 @@ func init() {
 		collection.Fields.RemoveById("3bwmxqce")
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "jrew4lvq",
 			"name": "index",
@@ -37,7 +37,7 @@ func init() {
 		}
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "6ue9fbtk",
 			"name": "data",
@@ -60,7 +60,7 @@ func init() {
 		}
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "avr9foec",
 			"name": "field",
@@ -78,7 +78,7 @@ func init() {
 		}
 
 		// add
-		if err := collection.Fields.AddMarshaledJSON([]byte(`{
+		if err := addLegacyField(&collection.Fields, []byte(`{
 			"system": false,
 			"id": "3bwmxqce",
 			"name": "value",

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/color"
 	"image/png"
@@ -296,6 +297,7 @@ const (
 	defaultSimulationTicks      = 300
 	defaultSimulationTickDays   = 1
 	maxSimulationPlaybackFrames = 96
+	maxInferenceSeed            = int64(2147483647)
 )
 
 func queryInt(query url.Values, names []string, fallback int) int {
@@ -462,6 +464,66 @@ func parseTileBBox(raw string) ([4]float64, bool) {
 	return bbox, true
 }
 
+func bboxString(bbox [4]float64) string {
+	return fmt.Sprintf("[%f,%f,%f,%f]", bbox[0], bbox[1], bbox[2], bbox[3])
+}
+
+func cropBBox(parent [4]float64, left float64, top float64, size float64) [4]float64 {
+	lngSpan := parent[2] - parent[0]
+	latSpan := parent[3] - parent[1]
+	return [4]float64{
+		parent[0] + left*lngSpan,
+		parent[3] - (top+size)*latSpan,
+		parent[0] + (left+size)*lngSpan,
+		parent[3] - top*latSpan,
+	}
+}
+
+func cropImageNormalized(src image.Image, left float64, top float64, size float64) (image.Image, error) {
+	if src == nil {
+		return nil, errors.New("source image is empty")
+	}
+
+	bounds := src.Bounds()
+	width := bounds.Dx()
+	height := bounds.Dy()
+	if width <= 0 || height <= 0 {
+		return nil, errors.New("source image has invalid dimensions")
+	}
+
+	x0 := bounds.Min.X + int(math.Round(left*float64(width)))
+	y0 := bounds.Min.Y + int(math.Round(top*float64(height)))
+	cropSize := int(math.Round(size * float64(min(width, height))))
+	if cropSize < 1 {
+		cropSize = 1
+	}
+	if x0 < bounds.Min.X {
+		x0 = bounds.Min.X
+	}
+	if y0 < bounds.Min.Y {
+		y0 = bounds.Min.Y
+	}
+	if x0+cropSize > bounds.Max.X {
+		cropSize = bounds.Max.X - x0
+	}
+	if y0+cropSize > bounds.Max.Y {
+		cropSize = bounds.Max.Y - y0
+	}
+	if cropSize < 1 {
+		return nil, errors.New("crop selection is outside the source image")
+	}
+
+	return imaging.Crop(src, image.Rect(x0, y0, x0+cropSize, y0+cropSize)), nil
+}
+
+func cropRecordFieldImage(record *core.Record, collection *core.Collection, app core.App, field string, left float64, top float64, size float64) (image.Image, error) {
+	src, err := imageForRecordField(record, collection, app, field)
+	if err != nil {
+		return nil, err
+	}
+	return cropImageNormalized(src, left, top, size)
+}
+
 func numericValue(raw any) (float64, bool) {
 	switch value := raw.(type) {
 	case float64:
@@ -499,10 +561,16 @@ func bboxAreaKm2(raw string) float64 {
 
 func normalizedActivityImpact(activity normalizedActivityInput) float64 {
 	if activity.Parameters == nil {
+		if activity.Type == "construction" {
+			return normalizedConstructionIntensity(activity)
+		}
 		return 1
 	}
 	value, ok := numberFromMap(activity.Parameters, "impact")
 	if !ok {
+		if activity.Type == "construction" {
+			return normalizedConstructionIntensity(activity)
+		}
 		return 1
 	}
 	if value < 0 {
@@ -512,6 +580,39 @@ func normalizedActivityImpact(activity normalizedActivityInput) float64 {
 		value = 5
 	}
 	return value / 5
+}
+
+func normalizedConstructionIntensity(activity normalizedActivityInput) float64 {
+	value, ok := numberFromMap(activity.Construction, "intensity")
+	if !ok {
+		return 1
+	}
+	if value < 0 {
+		return 0
+	}
+	if value > 100 {
+		value = 100
+	}
+	return value / 100
+}
+
+func contributesToNoiseImpactRaster(activityType string) bool {
+	return activityType == "windFarm" || activityType == "seaLane" || activityType == "construction"
+}
+
+func contributesToTrawlImpactRaster(activityType string) bool {
+	return activityType == "trawlArea"
+}
+
+func noiseImpactRasterWeight(activity normalizedActivityInput) float64 {
+	if activity.Type == "seaLane" {
+		return 0.5
+	}
+	return 1
+}
+
+func fullImpactRasterWeight(normalizedActivityInput) float64 {
+	return 1
 }
 
 func polygonRingsFromGeoJSON(value any) [][][2]float64 {
@@ -607,22 +708,36 @@ func encodeGrayPNG(img *image.Gray) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func impactNoisePNGForInference(input *normalizedSimulationInput, width int, height int) ([]byte, error) {
+func activityImpactPNGForInference(
+	input *normalizedSimulationInput,
+	width int,
+	height int,
+	name string,
+	includesActivityType func(string) bool,
+	activityWeight func(normalizedActivityInput) float64,
+) ([]byte, error) {
 	if input == nil || width <= 0 || height <= 0 {
-		return nil, errors.New("impact noise raster requires simulation input and positive dimensions")
+		return nil, fmt.Errorf("%s raster requires simulation input and positive dimensions", name)
 	}
 	bbox, ok := parseTileBBox(input.TileBBox)
 	if !ok {
-		return nil, errors.New("impact noise raster requires tile bbox")
+		return nil, fmt.Errorf("%s raster requires tile bbox", name)
 	}
 
 	impact := image.NewGray(image.Rect(0, 0, width, height))
 	for _, activity := range input.Activities {
-		if activity.Type != "windFarm" && activity.Type != "seaLane" {
+		if !includesActivityType(activity.Type) {
 			continue
 		}
 
-		value := uint8(math.Round(normalizedActivityImpact(activity) * 255))
+		impactValue := normalizedActivityImpact(activity) * activityWeight(activity)
+		if impactValue < 0 {
+			impactValue = 0
+		}
+		if impactValue > 1 {
+			impactValue = 1
+		}
+		value := uint8(math.Round(impactValue * 255))
 		if value == 0 {
 			continue
 		}
@@ -657,6 +772,14 @@ func impactNoisePNGForInference(input *normalizedSimulationInput, width int, hei
 		}
 	}
 	return encodeGrayPNG(normalized)
+}
+
+func impactNoisePNGForInference(input *normalizedSimulationInput, width int, height int) ([]byte, error) {
+	return activityImpactPNGForInference(input, width, height, "impact noise", contributesToNoiseImpactRaster, noiseImpactRasterWeight)
+}
+
+func trawlMapPNGForInference(input *normalizedSimulationInput, width int, height int) ([]byte, error) {
+	return activityImpactPNGForInference(input, width, height, "trawl map", contributesToTrawlImpactRaster, fullImpactRasterWeight)
 }
 
 func numberFromMap(data map[string]any, key string) (float64, bool) {
@@ -985,29 +1108,59 @@ func impactOverrideFromOptions(options any, activityType string) (float64, bool)
 	return value, true
 }
 
+func noiseImpactOverrideFromOptions(options any) (float64, bool) {
+	optionMap := optionalMap(options)
+	if optionMap == nil {
+		return 0, false
+	}
+
+	for _, key := range []string{"demoNoiseImpact", "noiseImpact", "noise_impact"} {
+		value, ok := numberFromMap(optionMap, key)
+		if !ok {
+			continue
+		}
+		if value < 0 {
+			value = 0
+		}
+		if value > 5 {
+			value = 5
+		}
+		return value, true
+	}
+	return 0, false
+}
+
 func applySimulationActivityImpactOverrides(options any, input *normalizedSimulationInput) {
 	if input == nil {
 		return
 	}
 
 	parameterNameByActivityType := map[string]string{
-		"trawlArea": "trawlingImpact",
-		"windFarm":  "noiseImpact",
-		"seaLane":   "rotorImpact",
+		"trawlArea":    "trawlingImpact",
+		"windFarm":     "noiseImpact",
+		"seaLane":      "rotorImpact",
+		"construction": "noiseImpact",
 	}
+	noiseImpact, hasNoiseImpact := noiseImpactOverrideFromOptions(options)
 
 	for index := range input.Activities {
 		activity := &input.Activities[index]
 		impact, ok := impactOverrideFromOptions(options, activity.Type)
-		if !ok {
-			continue
+		if ok {
+			if activity.Parameters == nil {
+				activity.Parameters = map[string]any{}
+			}
+			activity.Parameters["impact"] = impact
+			if parameterName := parameterNameByActivityType[activity.Type]; parameterName != "" {
+				activity.Parameters[parameterName] = impact
+			}
 		}
-		if activity.Parameters == nil {
-			activity.Parameters = map[string]any{}
-		}
-		activity.Parameters["impact"] = impact
-		if parameterName := parameterNameByActivityType[activity.Type]; parameterName != "" {
-			activity.Parameters[parameterName] = impact
+		if hasNoiseImpact && contributesToNoiseImpactRaster(activity.Type) {
+			if activity.Parameters == nil {
+				activity.Parameters = map[string]any{}
+			}
+			activity.Parameters["impact"] = noiseImpact
+			activity.Parameters["noiseImpact"] = noiseImpact
 		}
 	}
 }
@@ -1145,6 +1298,15 @@ func enqueueTilePopulation(app core.App, tile *core.Record) error {
 }
 
 func populateTileAssets(app core.App, tile *core.Record) error {
+	tileType := tile.GetString("type")
+	if tileType == "" {
+		tile.Set("type", "standard")
+		tileType = "standard"
+	}
+	if tileType == "custom" {
+		return nil
+	}
+
 	x := tile.GetInt("x")
 	y := tile.GetInt("y")
 	zoom := tile.GetInt("zoom")
@@ -1331,6 +1493,76 @@ func optionInt(options any, names []string, fallback int) int {
 	return fallback
 }
 
+func parseInferenceSeed(raw string) (int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	if value, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		return value, true
+	}
+	value, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+	return int64(math.Round(value)), true
+}
+
+func querySeed(query url.Values, names []string) (int64, bool) {
+	for _, name := range names {
+		if value, ok := parseInferenceSeed(query.Get(name)); ok {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+func optionSeed(options any, names []string) (int64, bool) {
+	optionMap := optionalMap(options)
+	if optionMap == nil {
+		return 0, false
+	}
+	for _, name := range names {
+		if value, ok := numberFromMap(optionMap, name); ok {
+			return int64(math.Round(value)), true
+		}
+		if raw, ok := optionMap[name].(string); ok {
+			if value, ok := parseInferenceSeed(raw); ok {
+				return value, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func stableInferenceSeed(value string) int64 {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		trimmed = "ecotwin"
+	}
+	hash := fnv.New64a()
+	_, _ = hash.Write([]byte(trimmed))
+	seed := int64(hash.Sum64() % uint64(maxInferenceSeed))
+	if seed == 0 {
+		return 1
+	}
+	return seed
+}
+
+func inferenceSeed(query url.Values, options any, fallback string) int64 {
+	names := []string{"seed", "randomSeed", "random_seed"}
+	if value, ok := querySeed(query, names); ok {
+		return value
+	}
+	if value, ok := optionSeed(options, names); ok {
+		return value
+	}
+	if cacheKey := optionString(options, "demoCacheKey", "cacheKey", "cache_key"); cacheKey != "" {
+		return stableInferenceSeed(cacheKey)
+	}
+	return stableInferenceSeed(fallback)
+}
+
 func firstQueryValue(query url.Values, names ...string) string {
 	for _, name := range names {
 		if value := strings.TrimSpace(query.Get(name)); value != "" {
@@ -1378,6 +1610,7 @@ func buildInferenceRunRequest(
 	input *normalizedSimulationInput,
 	query url.Values,
 	options any,
+	seed int64,
 	width int,
 	height int,
 ) map[string]any {
@@ -1436,6 +1669,7 @@ func buildInferenceRunRequest(
 
 	return map[string]any{
 		"run_id":  runID,
+		"seed":    seed,
 		"model":   modelPayload,
 		"grid":    grid,
 		"time":    timeCfg,
@@ -1492,6 +1726,7 @@ func runMareldInference(
 	texture []byte,
 	depth []byte,
 	impactNoise []byte,
+	trawlMap []byte,
 ) ([]byte, int, string, string, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
@@ -1512,12 +1747,14 @@ func runMareldInference(
 		return nil, 0, "", "", err
 	}
 
-	depthPart, err := writer.CreateFormFile("depth", "depth.png")
-	if err != nil {
-		return nil, 0, "", "", err
-	}
-	if _, err := depthPart.Write(depth); err != nil {
-		return nil, 0, "", "", err
+	if len(depth) > 0 {
+		depthPart, err := writer.CreateFormFile("depth", "depth.png")
+		if err != nil {
+			return nil, 0, "", "", err
+		}
+		if _, err := depthPart.Write(depth); err != nil {
+			return nil, 0, "", "", err
+		}
 	}
 
 	if len(impactNoise) > 0 {
@@ -1530,13 +1767,27 @@ func runMareldInference(
 		}
 	}
 
+	if len(trawlMap) > 0 {
+		trawlMapPart, err := writer.CreateFormFile("trawl_map", "trawl_map.png")
+		if err != nil {
+			return nil, 0, "", "", err
+		}
+		if _, err := trawlMapPart.Write(trawlMap); err != nil {
+			return nil, 0, "", "", err
+		}
+	}
+
 	if err := writer.Close(); err != nil {
 		return nil, 0, "", "", err
 	}
 
 	upURL := *inferenceURL
 	upURL.Path = "/v1/runs"
-	upURL.RawQuery = ""
+	upQuery := url.Values{}
+	if seed, ok := optionSeed(runRequest, []string{"seed"}); ok {
+		upQuery.Set("seed", strconv.FormatInt(seed, 10))
+	}
+	upURL.RawQuery = upQuery.Encode()
 
 	req, err := http.NewRequestWithContext(re.Request.Context(), http.MethodPost, upURL.String(), &buf)
 	if err != nil {
@@ -1574,6 +1825,215 @@ func runMareldInference(
 	return uiBody, http.StatusOK, "application/json", runID, nil
 }
 
+type tileCutoutRequest struct {
+	Name    string  `json:"name"`
+	Visible *bool   `json:"visible"`
+	Left    float64 `json:"left"`
+	Top     float64 `json:"top"`
+	Size    float64 `json:"size"`
+}
+
+func validateTileCutoutRequest(req tileCutoutRequest) error {
+	values := []float64{req.Left, req.Top, req.Size}
+	for _, value := range values {
+		if math.IsNaN(value) || math.IsInf(value, 0) {
+			return errors.New("crop values must be finite numbers")
+		}
+	}
+	if req.Left < 0 || req.Top < 0 || req.Size <= 0 {
+		return errors.New("crop values must be positive normalized coordinates")
+	}
+	if req.Left+req.Size > 1 || req.Top+req.Size > 1 {
+		return errors.New("crop selection must fit inside the source tile")
+	}
+	return nil
+}
+
+func saveCroppedHeightmap(app core.App, source *core.Record, left float64, top float64, size float64) (*core.Record, error) {
+	sourceRel := source.GetString("heightmap")
+	if sourceRel == "" {
+		return nil, errors.New("source tile is missing heightmap")
+	}
+	sourceHeightmap, err := app.FindRecordById("heightmaps", sourceRel)
+	if err != nil {
+		return nil, err
+	}
+	heightmapCollection, err := app.FindCollectionByNameOrId("heightmaps")
+	if err != nil {
+		return nil, err
+	}
+
+	cropped, err := cropRecordFieldImage(sourceHeightmap, heightmapCollection, app, "original", left, top, size)
+	if err != nil {
+		return nil, err
+	}
+	file, err := pngFileFromImage(cropped, "heightmap_original.png")
+	if err != nil {
+		return nil, err
+	}
+
+	heightmap := core.NewRecord(heightmapCollection)
+	heightmap.Set("original", file)
+	if err := onHeightmapCreate(heightmap, heightmapCollection, app); err != nil {
+		return nil, err
+	}
+	if err := app.Save(heightmap); err != nil {
+		return nil, err
+	}
+	return heightmap, nil
+}
+
+func saveCroppedLandcover(app core.App, source *core.Record, left float64, top float64, size float64) (*core.Record, error) {
+	sourceRel := source.GetString("landcover")
+	if sourceRel == "" || source.GetString("landcoverStatus") != tileAssetStatusReady {
+		return nil, errors.New("source tile landcover is not ready")
+	}
+	sourceLandcover, err := app.FindRecordById("landcovers", sourceRel)
+	if err != nil {
+		return nil, err
+	}
+	landcoverCollection, err := app.FindCollectionByNameOrId("landcovers")
+	if err != nil {
+		return nil, err
+	}
+
+	cropped, err := cropRecordFieldImage(sourceLandcover, landcoverCollection, app, "original", left, top, size)
+	if err != nil {
+		return nil, err
+	}
+	file, err := pngFileFromImage(cropped, "landcover.png")
+	if err != nil {
+		return nil, err
+	}
+
+	landcover := core.NewRecord(landcoverCollection)
+	landcover.Set("original", file)
+	if err := onLandcoverCreate(landcover, landcoverCollection, app); err != nil {
+		return nil, err
+	}
+	if err := app.Save(landcover); err != nil {
+		return nil, err
+	}
+	return landcover, nil
+}
+
+func saveCroppedOceanData(app core.App, source *core.Record, left float64, top float64, size float64) (*core.Record, error) {
+	if source.GetString("oceanDataStatus") != tileAssetStatusReady {
+		return nil, nil
+	}
+	sourceRel := source.GetString("oceanData")
+	if sourceRel == "" {
+		return nil, errors.New("source tile ocean data is marked ready but missing")
+	}
+	sourceOceanData, err := app.FindRecordById("oceanData", sourceRel)
+	if err != nil {
+		return nil, err
+	}
+	oceanDataCollection, err := app.FindCollectionByNameOrId("oceanData")
+	if err != nil {
+		return nil, err
+	}
+
+	oceanData := core.NewRecord(oceanDataCollection)
+	for _, field := range []string{"surface_elevation", "water_temperature", "water_velocity", "depth"} {
+		if sourceOceanData.GetString(field) == "" {
+			continue
+		}
+		cropped, err := cropRecordFieldImage(sourceOceanData, oceanDataCollection, app, field, left, top, size)
+		if err != nil {
+			return nil, err
+		}
+		file, err := pngFileFromImage(cropped, field+".png")
+		if err != nil {
+			return nil, err
+		}
+		oceanData.Set(field, file)
+	}
+	if err := app.Save(oceanData); err != nil {
+		return nil, err
+	}
+	return oceanData, nil
+}
+
+func createTileCutout(app core.App, source *core.Record, req tileCutoutRequest) (*core.Record, error) {
+	if err := validateTileCutoutRequest(req); err != nil {
+		return nil, err
+	}
+
+	parentBBox, ok := parseTileBBox(source.GetString("bbox"))
+	if !ok {
+		return nil, errors.New("source tile is missing a valid bbox")
+	}
+	if source.GetString("satellite") == "" {
+		return nil, errors.New("source tile is missing satellite image")
+	}
+
+	tileCollection, err := app.FindCollectionByNameOrId("tiles")
+	if err != nil {
+		return nil, err
+	}
+	croppedSatellite, err := cropRecordFieldImage(source, tileCollection, app, "satellite", req.Left, req.Top, req.Size)
+	if err != nil {
+		return nil, err
+	}
+	satelliteFile, err := pngFileFromImage(croppedSatellite, "satellite.png")
+	if err != nil {
+		return nil, err
+	}
+
+	heightmap, err := saveCroppedHeightmap(app, source, req.Left, req.Top, req.Size)
+	if err != nil {
+		return nil, err
+	}
+	landcover, err := saveCroppedLandcover(app, source, req.Left, req.Top, req.Size)
+	if err != nil {
+		return nil, err
+	}
+	oceanData, err := saveCroppedOceanData(app, source, req.Left, req.Top, req.Size)
+	if err != nil {
+		return nil, err
+	}
+
+	visible := true
+	if req.Visible != nil {
+		visible = *req.Visible
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = firstNonEmptyString(source.GetString("name"), "Tile") + " cutout"
+	}
+
+	tile := core.NewRecord(tileCollection)
+	tile.Set("name", name)
+	tile.Set("visible", visible)
+	tile.Set("type", "custom")
+	tile.Set("bbox", bboxString(cropBBox(parentBBox, req.Left, req.Top, req.Size)))
+	tile.Set("satellite", satelliteFile)
+	tile.Set("heightmap", heightmap.Id)
+	tile.Set("landcover", landcover.Id)
+	tile.Set("landcoverStatus", tileAssetStatusReady)
+	tile.Set("metersPerPixel", source.GetFloat("metersPerPixel"))
+	if oceanData != nil {
+		tile.Set("oceanData", oceanData.Id)
+		tile.Set("oceanDataStatus", tileAssetStatusReady)
+	} else {
+		tile.Set("oceanDataStatus", source.GetString("oceanDataStatus"))
+	}
+
+	if err := app.Save(tile); err != nil {
+		return nil, err
+	}
+	return tile, nil
+}
+
+func jsonBlob(re *core.RequestEvent, status int, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return re.InternalServerError("Failed to encode response.", err)
+	}
+	return re.Blob(status, "application/json", body)
+}
+
 func main() {
 	app := pocketbase.New()
 
@@ -1587,11 +2047,15 @@ func main() {
 		if err := populateTileAssets(app, e.Record); err != nil {
 			return err
 		}
+		tileType := e.Record.GetString("type")
 
 		if err := e.Next(); err != nil {
 			return err
 		}
 
+		if tileType == "custom" {
+			return nil
+		}
 		return ensureTilePopulationJob(app, e.Record.Id, tilePopulationKindLandcover)
 	})
 
@@ -1641,6 +2105,30 @@ func main() {
 			err := re.Next()
 			log.Printf("Response status: %d", re.Status())
 			return err
+		})
+
+		e.Router.POST("/tiles/{id}/cutout", func(re *core.RequestEvent) error {
+			sourceTileId := re.Request.PathValue("id")
+			if sourceTileId == "" {
+				return re.BadRequestError("Missing source tile id.", nil)
+			}
+
+			var body tileCutoutRequest
+			if err := json.NewDecoder(re.Request.Body).Decode(&body); err != nil {
+				return re.BadRequestError("Invalid cutout request.", err)
+			}
+
+			sourceTile, err := app.FindRecordById("tiles", sourceTileId)
+			if err != nil {
+				return re.NotFoundError("Source tile not found.", err)
+			}
+
+			tile, err := createTileCutout(app, sourceTile, body)
+			if err != nil {
+				return re.BadRequestError("Tile cutout could not be created: "+err.Error(), err)
+			}
+
+			return jsonBlob(re, http.StatusOK, tile)
 		})
 
 		// Client-friendly endpoint that:
@@ -1738,27 +2226,6 @@ func main() {
 				)
 			}
 
-			oceanRel := tile.GetString("oceanData")
-			if oceanRel == "" {
-				return failBadRequest(
-					fmt.Sprintf("Tile %q is missing generated ocean depth data. Generate tile assets before running inference.", tileName),
-					nil,
-				)
-			}
-
-			ocean, err := app.FindRecordById("oceanData", oceanRel)
-			if err != nil {
-				return failInternal("Failed to load oceanData record.", err)
-			}
-
-			depthName := ocean.GetString("depth")
-			if depthName == "" {
-				return failBadRequest(
-					fmt.Sprintf("Generated ocean data for tile %q is missing depth file.", tileName),
-					nil,
-				)
-			}
-
 			textureBytes, err := readRecordFileBytes(app, landcover, textureName)
 			if err != nil {
 				return failInternal("Failed to read landcover texture file.", err)
@@ -1768,9 +2235,20 @@ func main() {
 				return failBadRequest("landcover texture cannot be converted to inference water/land mask.", err)
 			}
 
-			depthBytes, err := readRecordFileBytes(app, ocean, depthName)
-			if err != nil {
-				return failInternal("Failed to read ocean depth file.", err)
+			var depthBytes []byte
+			oceanRel := tile.GetString("oceanData")
+			if oceanRel != "" {
+				ocean, err := app.FindRecordById("oceanData", oceanRel)
+				if err != nil {
+					return failInternal("Failed to load oceanData record.", err)
+				}
+
+				if depthName := ocean.GetString("depth"); depthName != "" {
+					depthBytes, err = readRecordFileBytes(app, ocean, depthName)
+					if err != nil {
+						return failInternal("Failed to read ocean depth file.", err)
+					}
+				}
 			}
 
 			format := strings.ToLower(firstNonEmptyString(re.Request.URL.Query().Get("format"), "base64"))
@@ -1782,17 +2260,23 @@ func main() {
 			if err != nil {
 				return failBadRequest("landcover texture is not a readable image.", err)
 			}
-			depthWidth, depthHeight, err := imageDimensions(depthBytes)
-			if err != nil {
-				return failBadRequest("ocean depth file is not a readable image.", err)
-			}
-			if textureWidth != depthWidth || textureHeight != depthHeight {
-				return failBadRequest("landcover texture and ocean depth images must have matching dimensions.", nil)
+			if len(depthBytes) > 0 {
+				depthWidth, depthHeight, err := imageDimensions(depthBytes)
+				if err != nil {
+					return failBadRequest("ocean depth file is not a readable image.", err)
+				}
+				if textureWidth != depthWidth || textureHeight != depthHeight {
+					return failBadRequest("landcover texture and ocean depth images must have matching dimensions.", nil)
+				}
 			}
 
 			impactNoiseBytes, err := impactNoisePNGForInference(normalizedInput, textureWidth, textureHeight)
 			if err != nil {
 				return failInternal("Failed to build noise_impact raster.", err)
+			}
+			trawlMapBytes, err := trawlMapPNGForInference(normalizedInput, textureWidth, textureHeight)
+			if err != nil {
+				return failInternal("Failed to build trawl_map raster.", err)
 			}
 
 			models, modelsBody, modelsStatus, modelsContentType, err := fetchInferenceModels(
@@ -1816,12 +2300,14 @@ func main() {
 			}
 
 			runID := inferenceRunID(simRecordId)
+			seed := inferenceSeed(re.Request.URL.Query(), simulation.Get("options"), simRecordId)
 			runRequest := buildInferenceRunRequest(
 				runID,
 				model,
 				normalizedInput,
 				re.Request.URL.Query(),
 				simulation.Get("options"),
+				seed,
 				textureWidth,
 				textureHeight,
 			)
@@ -1834,6 +2320,7 @@ func main() {
 				textureBytes,
 				depthBytes,
 				impactNoiseBytes,
+				trawlMapBytes,
 			)
 			if err != nil {
 				return failInternal("Failed to run MARELD inference.", err)

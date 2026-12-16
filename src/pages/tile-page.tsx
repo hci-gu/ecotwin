@@ -29,6 +29,7 @@ import {
   type DetailRow,
 } from "@/lib/tile-metrics"
 import {
+  createTileCutout,
   deleteManagementPlan,
   deleteSimulation,
   deleteTile,
@@ -57,6 +58,7 @@ import {
   simulationResultByRecordIdAtom,
 } from "@/state/ecotwin-atoms"
 import {
+  biomassTrendAreaSelectionAtom,
   biomassVisualizationAtom,
   selectedSimulationSpeciesAtom,
 } from "@/state/simulation-ui-state"
@@ -64,6 +66,7 @@ import type { Landcover, OceanData } from "@/state/ecotwin-types"
 import { useEcotwinState } from "@/state/use-ecotwin-state"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useMemo, useState } from "react"
+import type { PointerEvent } from "react"
 import {
   useNavigate,
   useParams,
@@ -71,6 +74,10 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react"
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons"
 import { t, tc } from "@/lib/translations"
+
+function clamp(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value))
+}
 
 const speciesSwatchColors = [
   "#fbbf24",
@@ -166,6 +173,9 @@ export function TilePage() {
   )
   const createSimulation = useSetAtom(createSimulationAtom)
   const [biomassVisualization, setBiomassVisualization] = useAtom(biomassVisualizationAtom)
+  const [biomassTrendAreaSelection, setBiomassTrendAreaSelection] = useAtom(
+    biomassTrendAreaSelectionAtom
+  )
   const [selectedSimulationSpecies, setSelectedSimulationSpecies] = useAtom(
     selectedSimulationSpeciesAtom
   )
@@ -180,6 +190,13 @@ export function TilePage() {
   const [tileDeleteOpen, setTileDeleteOpen] = useState(false)
   const [tileDeletePending, setTileDeletePending] = useState(false)
   const [tileDeleteError, setTileDeleteError] = useState<string | null>(null)
+  const [tileCutoutOpen, setTileCutoutOpen] = useState(false)
+  const [tileCutoutNameDraft, setTileCutoutNameDraft] = useState("")
+  const [tileCutoutLeft, setTileCutoutLeft] = useState(0.25)
+  const [tileCutoutTop, setTileCutoutTop] = useState(0.25)
+  const [tileCutoutSize, setTileCutoutSize] = useState(0.5)
+  const [tileCutoutPending, setTileCutoutPending] = useState(false)
+  const [tileCutoutError, setTileCutoutError] = useState<string | null>(null)
   const [simulationDeleteOpen, setSimulationDeleteOpen] = useState(false)
   const [simulationDeletePending, setSimulationDeletePending] = useState(false)
   const [simulationDeleteError, setSimulationDeleteError] = useState<string | null>(null)
@@ -353,6 +370,14 @@ export function TilePage() {
     setTileNameDraft(tile?.name ?? "")
   }, [tile?.id, tile?.name])
 
+  useEffect(() => {
+    setTileCutoutNameDraft(tile?.name ? `${tile.name} cutout` : "")
+    setTileCutoutLeft(0.25)
+    setTileCutoutTop(0.25)
+    setTileCutoutSize(0.5)
+    setTileCutoutError(null)
+  }, [tile?.id, tile?.name])
+
   const selectedLandcover = useMemo(() => {
     if (!tile?.landcover) return null
     return tile.expand?.landcover ?? (landcoversById[tile.landcover] as Landcover | undefined) ?? null
@@ -381,6 +406,20 @@ export function TilePage() {
     if (!tile?.oceanData) return null
     return tile.expand?.oceanData ?? (oceanDataById[tile.oceanData] as OceanData | undefined) ?? null
   }, [oceanDataById, tile])
+
+  const tileCutoutSourceReady = Boolean(
+    tile?.id &&
+      tile.satellite &&
+      tile.heightmap &&
+      tile.landcover &&
+      tile.landcoverStatus === "ready" &&
+      selectedLandcover &&
+      !tileHasActiveGeneration
+  )
+  const tileCutoutDisabledReason = tileCutoutSourceReady
+    ? null
+    : t("tiles.cutoutRequiresReadyAssets")
+  const tileCutoutSatelliteUrl = tile ? fileUrl(tile, tile.satellite) : null
 
   useEffect(() => {
     if (!tile?.oceanData) return
@@ -543,6 +582,40 @@ export function TilePage() {
     }
   }
 
+  function updateTileCutoutFromPointer(event: PointerEvent<HTMLDivElement>) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = (event.clientX - rect.left) / rect.width
+    const y = (event.clientY - rect.top) / rect.height
+    setTileCutoutLeft(clamp(x - tileCutoutSize / 2, 0, 1 - tileCutoutSize))
+    setTileCutoutTop(clamp(y - tileCutoutSize / 2, 0, 1 - tileCutoutSize))
+    setTileCutoutError(null)
+  }
+
+  async function handleCreateTileCutout() {
+    if (!tile || !tileCutoutSourceReady) return
+
+    setTileCutoutPending(true)
+    setTileCutoutError(null)
+    try {
+      const created = await createTileCutout(tile.id, {
+        name: tileCutoutNameDraft.trim() || undefined,
+        visible: true,
+        left: tileCutoutLeft,
+        top: tileCutoutTop,
+        size: tileCutoutSize,
+      })
+      await refreshTiles()
+      await fetchTileById({ id: created.id })
+      setTileCutoutOpen(false)
+      navigate(`/tile/${created.id}`)
+    } catch (err) {
+      setTileCutoutError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setTileCutoutPending(false)
+    }
+  }
+
   async function handleDeleteTile() {
     if (!tile) return
 
@@ -619,6 +692,7 @@ export function TilePage() {
   const tileDetailRows = useMemo<DetailRow[]>(() => {
     if (!tile) return []
     return [
+      { label: t("common.type"), value: tile.type === "custom" ? t("tiles.customTile") : t("tiles.standardTile") },
       formatArea(tileAreaKm2(tile)) ? { label: t("common.area"), value: formatArea(tileAreaKm2(tile))! } : null,
       formatMetersPerPixel(tile.metersPerPixel)
         ? { label: t("common.resolution"), value: formatMetersPerPixel(tile.metersPerPixel)! }
@@ -657,6 +731,9 @@ export function TilePage() {
             void handleRunSimulation()
           }}
           onEdit={tile ? () => setTileEditOpen(true) : undefined}
+          onCutout={tile ? () => setTileCutoutOpen(true) : undefined}
+          canCutout={tileCutoutSourceReady}
+          cutoutDisabledReason={tileCutoutDisabledReason}
           canShowResults={Boolean(
             (activeSimulation && (activeSimulationResult || activeSimulation.resultJson || activeSimulation.resultNpz)) ||
               latestCompletedSimulation
@@ -872,7 +949,74 @@ export function TilePage() {
                     result={activeSimulationResult}
                     height={360}
                     selectedSpecies={selectedSimulationSpecies}
+                    areaSelection={biomassTrendAreaSelection}
                   />
+                  <div className="rounded-md border border-zinc-200 bg-white/70 p-3 shadow-sm">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-900">{t("chart.trendArea")}</div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500">
+                          {t("chart.trendAreaHelp")}
+                        </div>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] font-medium text-zinc-700">
+                        <input
+                          type="checkbox"
+                          checked={biomassTrendAreaSelection.enabled}
+                          onChange={(event) =>
+                            setBiomassTrendAreaSelection((prev) => ({
+                              ...prev,
+                              enabled: event.target.checked,
+                            }))
+                          }
+                          className="size-3 accent-teal-700"
+                        />
+                        {t("common.enabled")}
+                      </label>
+                    </div>
+                    {biomassTrendAreaSelection.enabled ? (
+                      <div className="mt-3 grid grid-cols-2 gap-3">
+                        <label className="text-[11px] font-semibold text-zinc-600">
+                          {t("common.width")}
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={1}
+                            step={0.01}
+                            value={biomassTrendAreaSelection.width}
+                            onChange={(event) => {
+                              const width = Number(event.target.value)
+                              setBiomassTrendAreaSelection((prev) => ({
+                                ...prev,
+                                width,
+                                left: clamp(prev.left, 0, 1 - width),
+                              }))
+                            }}
+                            className="mt-2 w-full accent-teal-700"
+                          />
+                        </label>
+                        <label className="text-[11px] font-semibold text-zinc-600">
+                          {t("common.height")}
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={1}
+                            step={0.01}
+                            value={biomassTrendAreaSelection.height}
+                            onChange={(event) => {
+                              const height = Number(event.target.value)
+                              setBiomassTrendAreaSelection((prev) => ({
+                                ...prev,
+                                height,
+                                top: clamp(prev.top, 0, 1 - height),
+                              }))
+                            }}
+                            className="mt-2 w-full accent-teal-700"
+                          />
+                        </label>
+                      </div>
+                    ) : null}
+                  </div>
                 </>
               ) : (
                 <div className="rounded-md border border-zinc-200 bg-white/60 p-4 text-xs text-zinc-500 shadow-sm">
@@ -1093,6 +1237,159 @@ export function TilePage() {
             />
           </div>
         </BottomPane>
+      ) : null}
+
+      {tileCutoutOpen ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/35 px-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-2xl rounded-xl border border-zinc-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="text-lg font-semibold text-zinc-950">{t("tiles.cutOutNewTile")}</div>
+                <div className="mt-1 text-xs text-zinc-500">{t("tiles.cutoutHelp")}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTileCutoutOpen(false)}
+                className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                {t("common.cancel")}
+              </button>
+            </div>
+
+            <div className="mt-5 grid gap-5 md:grid-cols-[minmax(0,1fr)_14rem]">
+              <div
+                className="relative aspect-square overflow-hidden rounded-md border border-zinc-200 bg-zinc-100"
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId)
+                  updateTileCutoutFromPointer(event)
+                }}
+                onPointerMove={(event) => {
+                  if (event.buttons !== 1) return
+                  updateTileCutoutFromPointer(event)
+                }}
+              >
+                {tileCutoutSatelliteUrl ? (
+                  <img
+                    src={tileCutoutSatelliteUrl}
+                    alt={tile?.name || t("common.tile")}
+                    className="h-full w-full select-none object-cover"
+                    draggable={false}
+                  />
+                ) : (
+                  <div className="grid h-full place-items-center text-xs text-zinc-500">
+                    {t("common.noImage")}
+                  </div>
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.35)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.35)_1px,transparent_1px)] bg-[size:12.5%_12.5%]" />
+                <div
+                  className="pointer-events-none absolute border-2 border-white shadow-[0_0_0_999px_rgba(0,0,0,0.35),0_0_0_1px_rgba(24,24,27,0.75)]"
+                  style={{
+                    left: `${tileCutoutLeft * 100}%`,
+                    top: `${tileCutoutTop * 100}%`,
+                    width: `${tileCutoutSize * 100}%`,
+                    height: `${tileCutoutSize * 100}%`,
+                  }}
+                />
+              </div>
+
+              <div className="space-y-4">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  {t("tiles.tileName")}
+                  <input
+                    value={tileCutoutNameDraft}
+                    onChange={(event) => {
+                      setTileCutoutNameDraft(event.target.value)
+                      setTileCutoutError(null)
+                    }}
+                    className="mt-2 h-10 w-full rounded-md border border-zinc-300 px-3 text-sm normal-case tracking-normal text-zinc-950 outline-none focus:border-zinc-900"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  {t("common.size")}
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.01}
+                    value={tileCutoutSize}
+                    onChange={(event) => {
+                      const next = Number(event.target.value)
+                      setTileCutoutSize(next)
+                      setTileCutoutLeft((value) => clamp(value, 0, 1 - next))
+                      setTileCutoutTop((value) => clamp(value, 0, 1 - next))
+                      setTileCutoutError(null)
+                    }}
+                    className="mt-2 w-full accent-zinc-900"
+                  />
+                  <span className="mt-1 block text-[11px] font-medium normal-case tracking-normal text-zinc-700">
+                    {(tileCutoutSize * 100).toFixed(0)}%
+                  </span>
+                </label>
+
+                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  {t("common.x")}
+                  <input
+                    type="range"
+                    min={0}
+                    max={1 - tileCutoutSize}
+                    step={0.01}
+                    value={tileCutoutLeft}
+                    onChange={(event) => {
+                      setTileCutoutLeft(Number(event.target.value))
+                      setTileCutoutError(null)
+                    }}
+                    className="mt-2 w-full accent-zinc-900"
+                  />
+                </label>
+
+                <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-500">
+                  {t("common.y")}
+                  <input
+                    type="range"
+                    min={0}
+                    max={1 - tileCutoutSize}
+                    step={0.01}
+                    value={tileCutoutTop}
+                    onChange={(event) => {
+                      setTileCutoutTop(Number(event.target.value))
+                      setTileCutoutError(null)
+                    }}
+                    className="mt-2 w-full accent-zinc-900"
+                  />
+                </label>
+
+                {tileCutoutError ? (
+                  <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    {tileCutoutError}
+                  </div>
+                ) : !tileCutoutSourceReady ? (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    {tileCutoutDisabledReason}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="mt-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTileCutoutOpen(false)}
+                className="rounded-md border border-zinc-300 px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={tileCutoutPending || !tileCutoutSourceReady}
+                onClick={() => void handleCreateTileCutout()}
+                className="rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:opacity-60"
+              >
+                {tileCutoutPending ? t("tiles.creating") : t("tiles.createCutout")}
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {tileEditOpen ? (

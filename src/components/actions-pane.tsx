@@ -6,6 +6,7 @@ import {
   Download02Icon, 
   ArrowDown01Icon,
   Delete02Icon,
+  CropIcon,
 } from "@hugeicons/core-free-icons"
 import { cn } from "@/lib/utils"
 import { t } from "@/lib/translations"
@@ -23,8 +24,11 @@ type ActionsPaneProps = {
   onShowResults?: () => void
   onExport?: () => void
   onDelete?: () => void
+  onCutout?: () => void
   canShowResults?: boolean
   canExport?: boolean
+  canCutout?: boolean
+  cutoutDisabledReason?: string | null
   resultsMessage?: string | null
 }
 
@@ -40,8 +44,11 @@ export function ActionsPane({
   onShowResults,
   onExport,
   onDelete,
+  onCutout,
   canShowResults = false,
   canExport = false,
+  canCutout = false,
+  cutoutDisabledReason,
   resultsMessage,
 }: ActionsPaneProps) {
   return (
@@ -132,6 +139,19 @@ export function ActionsPane({
             {t("actionsPane.export")}
           </button>
         </div>
+
+        {onCutout ? (
+          <button
+            type="button"
+            onClick={onCutout}
+            disabled={!canCutout}
+            title={!canCutout && cutoutDisabledReason ? cutoutDisabledReason : undefined}
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md border border-zinc-300/50 bg-zinc-200/50 px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-200/80 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <HugeiconsIcon icon={CropIcon} size={14} />
+            {t("tiles.cutOutNewTile")}
+          </button>
+        ) : null}
 
         {onDelete ? (
           <button

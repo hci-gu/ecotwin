@@ -151,6 +151,10 @@ async function backfillTilePopulation(pb: PocketBase) {
   const tiles = await listTilesForBackfill(pb)
 
   for (const tile of tiles) {
+    if (tile.type === "custom") {
+      continue
+    }
+
     if (!tile.landcover) {
       if (tile.landcoverStatus !== TILE_STATUS_PROCESSING) {
         await updateTileStatuses(pb, tile, { landcoverStatus: TILE_STATUS_PENDING })
